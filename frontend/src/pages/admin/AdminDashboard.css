@@ -434,10 +434,27 @@
 .student-mini-metric {
   font-weight: 700;
   font-size: 0.9rem;
+  padding: 7px 11px;
+  border-radius: 8px;
+  white-space: nowrap;
 }
 
-.student-mini-metric.high { color: var(--accent-success); }
-.student-mini-metric.risk { color: var(--accent-danger); }
+.student-mini-metric.high,
+.student-mini-metric.success {
+  color: #166534;
+  background: #dcfce7;
+}
+
+.student-mini-metric.warning {
+  color: #92400e;
+  background: #fef3c7;
+}
+
+.student-mini-metric.risk,
+.student-mini-metric.danger {
+  color: #991b1b;
+  background: #fee2e2;
+}
 
 /* Responsive adjustments */
 @media (max-width: 1024px) {

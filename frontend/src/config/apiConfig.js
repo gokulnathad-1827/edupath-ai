@@ -1,10 +1,10 @@
 import axios from 'axios';
 
-const AUTH_URL = import.meta.env.VITE_AUTH_URL || 'http://localhost:8081';
-const EDUPATH_URL = import.meta.env.VITE_EDUPATH_URL || 'http://localhost:8080';
-const CAREER_URL = import.meta.env.VITE_CAREER_URL || 'http://localhost:8083';
-const COURSE_URL = import.meta.env.VITE_COURSE_URL || 'http://localhost:8082';
-const AI_URL = import.meta.env.VITE_AI_URL || 'http://localhost:8084';
+const AUTH_URL = '/auth-service';
+const EDUPATH_URL = '/edupath-service';
+const CAREER_URL = '/career-service';
+const COURSE_URL = '/course-service';
+const AI_URL = '/ai-service';
 
 export const API_URLS = {
   auth: AUTH_URL,
@@ -35,6 +35,7 @@ const isExpiredTokenError = (error) => {
     error.message ||
     ''
   ).toLowerCase();
+
   return (
     msg.includes('expired') ||
     msg.includes('jwt expired') ||
@@ -59,24 +60,25 @@ const createApiClient = (baseURL) => {
     },
   });
 
-  // Attach JWT from localStorage on every request EXCEPT public auth endpoints
   instance.interceptors.request.use(
     (config) => {
       const url = config.url || '';
+
       if (isPublicEndpoint(url)) {
         delete config.headers.Authorization;
       } else {
         const token = localStorage.getItem('edupath_token');
+
         if (token && token !== 'dummy_jwt_token_edupath_2025') {
           config.headers.Authorization = `Bearer ${token}`;
         }
       }
+
       return config;
     },
     (error) => Promise.reject(error)
   );
 
-  // Response Interceptor for Error Handling (401, 403, 404, 400, 500)
   instance.interceptors.response.use(
     (response) => response,
     async (error) => {
@@ -86,14 +88,17 @@ const createApiClient = (baseURL) => {
       const url = originalRequest?.url || 'Unknown Endpoint';
 
       if (status === 401) {
-        // Unauthenticated / Expired token handling
         const storedToken = localStorage.getItem('edupath_token');
+
         if (storedToken && !originalRequest._retry && !isPublicEndpoint(url)) {
           originalRequest._retry = true;
+
           try {
-            const refreshRes = await axios.post(`${AUTH_URL}/auth/refresh-token`, {
-              token: storedToken,
-            });
+            const refreshRes = await axios.post(
+              `${AUTH_URL}/auth/refresh-token`,
+              { token: storedToken }
+            );
+
             if (refreshRes.data?.token) {
               const newToken = refreshRes.data.token;
               localStorage.setItem('edupath_token', newToken);
@@ -104,22 +109,30 @@ const createApiClient = (baseURL) => {
             console.warn('[API Auth] Refresh token attempt failed:', refreshErr);
           }
         }
+
         clearAuthStorage();
-        sessionStorage.setItem('edupath_auth_message', 'Your session has expired. Please sign in again.');
+        sessionStorage.setItem(
+          'edupath_auth_message',
+          'Your session has expired. Please sign in again.'
+        );
+
         if (window.location.pathname !== '/login') {
           window.location.href = '/login';
         }
       } else if (status === 403) {
         if (isExpiredTokenError(error)) {
-          // Token expired on 403 response
           clearAuthStorage();
-          sessionStorage.setItem('edupath_auth_message', 'Your session has expired. Please sign in again.');
+          sessionStorage.setItem(
+            'edupath_auth_message',
+            'Your session has expired. Please sign in again.'
+          );
+
           if (window.location.pathname !== '/login') {
             window.location.href = '/login';
           }
         } else {
-          // Insufficient permissions / Forbidden (NOT token expiration)
           const tokenPresent = !!localStorage.getItem('edupath_token');
+
           console.error(
             `[API 403 Forbidden Mismatch Report]\n` +
             `Endpoint: ${url}\n` +
@@ -135,6 +148,7 @@ const createApiClient = (baseURL) => {
         error.response?.data?.error ||
         error.message ||
         'An unexpected server error occurred.';
+
       return Promise.reject(new Error(errorMessage));
     }
   );
