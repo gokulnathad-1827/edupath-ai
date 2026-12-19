@@ -34,12 +34,42 @@ class OllamaService:
     def __init__(self):
         self.base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
         self.model_name = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
+        self.api_key = (os.getenv("OLLAMA_API_KEY") or "").strip()
+        self.cf_access_client_id = (os.getenv("CF_ACCESS_CLIENT_ID") or "").strip()
+        self.cf_access_client_secret = (os.getenv("CF_ACCESS_CLIENT_SECRET") or "").strip()
+
+    def _build_headers(self) -> dict[str, str]:
+        """Build optional bearer and Cloudflare Access headers."""
+        headers: dict[str, str] = {}
+        has_id = bool(self.cf_access_client_id)
+        has_secret = bool(self.cf_access_client_secret)
+
+        if has_id != has_secret:
+            raise ValueError(
+                "Incomplete Cloudflare Access configuration: both "
+                "CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must be set."
+            )
+
+        if has_id and has_secret:
+            headers["CF-Access-Client-Id"] = self.cf_access_client_id
+            headers["CF-Access-Client-Secret"] = self.cf_access_client_secret
+
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        return headers
 
     def check_availability(self) -> bool:
         """Check if local Ollama server is running and accessible."""
         try:
+            headers = self._build_headers()
+        except ValueError as err:
+            logger.error(f"Ollama Cloudflare Access configuration error: {err}")
+            return False
+
+        try:
             with httpx.Client(timeout=3.0) as client:
-                res = client.get(f"{self.base_url}/api/tags")
+                res = client.get(f"{self.base_url}/api/tags", headers=headers)
                 return res.status_code == 200
         except Exception:
             return False
@@ -94,10 +124,12 @@ Provide a concise JSON response with these exact keys:
 
 
 
+        headers = self._build_headers()
+
         try:
             logger.info(f"Connecting to Ollama at {self.base_url} using model {self.model_name}")
             with httpx.Client(timeout=300.0) as client:
-                res = client.post(f"{self.base_url}/api/generate", json=payload)
+                res = client.post(f"{self.base_url}/api/generate", json=payload, headers=headers)
 
 
 
