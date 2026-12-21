@@ -17,7 +17,7 @@ public interface AuthService {
 
     String refreshToken(String token);
 
-    void changePassword(String userId, String oldPassword, String newPassword);
+    void changePassword(String oldPassword, String newPassword);
 
     UserResponse getCurrentUser();
 

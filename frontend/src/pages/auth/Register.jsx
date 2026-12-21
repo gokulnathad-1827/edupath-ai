@@ -18,9 +18,6 @@ import './Auth.css';
 
 const ROLE_OPTIONS = [
   { label: 'Student', value: 'ROLE_STUDENT' },
-  { label: 'Teacher', value: 'ROLE_TEACHER' },
-  { label: 'Parent', value: 'ROLE_PARENT' },
-  { label: 'Counselor', value: 'ROLE_COUNSELOR' },
 ];
 
 const Register = () => {
@@ -242,7 +239,7 @@ const Register = () => {
                 </div>
               </div>
 
-              {/* Role Selection Dropdown */}
+              {/* Role Selection (Student self-registration only) */}
               <div className="form-group">
                 <label className="form-label" htmlFor="reg-role">Role *</label>
                 <div className="input-wrapper">
@@ -264,6 +261,9 @@ const Register = () => {
                     ))}
                   </select>
                 </div>
+                <small style={{ display: 'block', marginTop: '6px', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                  Public registration is for Student accounts only. Teacher, Parent, Counselor, and Admin accounts are provisioned by your school administrator.
+                </small>
               </div>
 
               {/* Password */}

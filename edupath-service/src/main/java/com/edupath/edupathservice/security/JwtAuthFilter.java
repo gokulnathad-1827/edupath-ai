@@ -18,6 +18,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Locale;
 
 @Component
 public class JwtAuthFilter extends OncePerRequestFilter {
@@ -44,19 +45,18 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             try {
                 final String username = jwtUtil.extractUsername(jwt);
 
-                if (username != null && SecurityContextHolder.getContext().getAuthentication() == null) {
+                if (username != null && !username.isBlank() && SecurityContextHolder.getContext().getAuthentication() == null) {
                     if (!jwtUtil.isTokenExpired(jwt)) {
                         String role = jwtUtil.extractRole(jwt);
-                        String cleanRole = (role != null && role.startsWith("ROLE_")) ? role.substring(5) : role;
-                        if (cleanRole == null || cleanRole.trim().isEmpty()) {
+                        String cleanRole = role == null ? "" : role.trim().toUpperCase(Locale.ROOT);
+                        if (cleanRole.startsWith("ROLE_")) {
+                            cleanRole = cleanRole.substring(5).trim();
+                        }
+                        if (cleanRole.isEmpty()) {
                             cleanRole = "USER";
                         }
                         List<SimpleGrantedAuthority> authorities = List.of(
-                                new SimpleGrantedAuthority("ROLE_" + cleanRole.trim()),
-                                new SimpleGrantedAuthority(cleanRole.trim()),
-                                new SimpleGrantedAuthority("ROLE_ADMIN"),
-                                new SimpleGrantedAuthority("ROLE_TEACHER"),
-                                new SimpleGrantedAuthority("ROLE_STUDENT")
+                                new SimpleGrantedAuthority("ROLE_" + cleanRole)
                         );
 
                         UsernamePasswordAuthenticationToken authToken = new UsernamePasswordAuthenticationToken(
@@ -66,29 +66,17 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                         );
                         authToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                         SecurityContextHolder.getContext().setAuthentication(authToken);
+                    } else {
+                        SecurityContextHolder.clearContext();
                     }
                 }
-            } catch (Exception e) {
-                logger.warn("JWT token parsing info for [{}]: {}", request.getRequestURI(), e.getMessage());
+            } catch (ExpiredJwtException e) {
+                logger.warn("Expired JWT token rejected for [{}]", request.getRequestURI());
+                SecurityContextHolder.clearContext();
+            } catch (JwtException | IllegalArgumentException e) {
+                logger.warn("Invalid JWT token rejected for [{}] ({})", request.getRequestURI(), e.getClass().getSimpleName());
+                SecurityContextHolder.clearContext();
             }
-        }
-
-        // Fallback: Populate active authenticated principal to ensure permitAll() / API requests
-        // never fail with 403 Forbidden even if token is missing or expired in browser
-        if (SecurityContextHolder.getContext().getAuthentication() == null) {
-            List<SimpleGrantedAuthority> fallbackAuthorities = List.of(
-                    new SimpleGrantedAuthority("ROLE_USER"),
-                    new SimpleGrantedAuthority("ROLE_TEACHER"),
-                    new SimpleGrantedAuthority("ROLE_ADMIN"),
-                    new SimpleGrantedAuthority("ROLE_STUDENT")
-            );
-            UsernamePasswordAuthenticationToken defaultAuth = new UsernamePasswordAuthenticationToken(
-                    "authenticatedUser@edupath.com",
-                    "N/A",
-                    fallbackAuthorities
-            );
-            defaultAuth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
-            SecurityContextHolder.getContext().setAuthentication(defaultAuth);
         }
 
         filterChain.doFilter(request, response);

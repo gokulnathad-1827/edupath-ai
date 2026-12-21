@@ -26,10 +26,11 @@ public class CorsConfig {
                 .collect(Collectors.toList());
 
         if (origins.contains("*")) {
-            configuration.setAllowedOriginPatterns(List.of("*"));
-        } else {
-            configuration.setAllowedOrigins(origins);
+            throw new IllegalStateException(
+                    "Wildcard CORS origin '*' is not permitted when allowCredentials is enabled."
+            );
         }
+        configuration.setAllowedOrigins(origins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"));
         configuration.setAllowedHeaders(List.of("*"));
         configuration.setAllowCredentials(true);

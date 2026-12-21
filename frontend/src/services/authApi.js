@@ -12,7 +12,7 @@ export const authApi = {
       email: registerData.email || '',
       password: registerData.password || '',
       phoneNumber: registerData.phoneNumber || registerData.phone || '0000000000',
-      roleName: (registerData.roleName || registerData.role || 'STUDENT').toUpperCase(),
+      roleName: (registerData.roleName || registerData.role || 'ROLE_STUDENT').toUpperCase(),
     };
     const res = await authApiClient.post('/auth/register', payload);
     return res.data;
@@ -33,9 +33,8 @@ export const authApi = {
     return res.data;
   },
 
-  changePassword: async (userId, oldPassword, newPassword) => {
+  changePassword: async (oldPassword, newPassword) => {
     const res = await authApiClient.post('/auth/change-password', {
-      userId,
       oldPassword,
       newPassword,
     });

@@ -23,8 +23,7 @@ public class EmailService {
 
     public boolean sendPasswordResetEmail(String toEmail, String token) {
         String resetUrl = frontendUrl + "/reset-password?token=" + token;
-        log.info("[EmailService] Generating password reset email for recipient: {}", toEmail);
-        log.info("[EmailService] Generated Reset URL: {}", resetUrl);
+        log.info("[EmailService] Generating password reset email.");
 
         try {
             MimeMessage message = mailSender.createMimeMessage();
@@ -52,10 +51,10 @@ public class EmailService {
             helper.setText(htmlContent, true);
 
             mailSender.send(message);
-            log.info("[EmailService] SUCCESS: Password reset email successfully dispatched via SMTP to {}", toEmail);
+            log.info("[EmailService] Password reset email dispatched via SMTP.");
             return true;
         } catch (Exception e) {
-            log.error("[EmailService] ERROR sending SMTP email to {}: {}. Reset Link was: {}", toEmail, e.getMessage(), resetUrl);
+            log.error("[EmailService] Failed to send password reset email ({}).", e.getClass().getSimpleName());
             return false;
         }
     }

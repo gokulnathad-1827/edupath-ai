@@ -11,7 +11,6 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/careers")
-@CrossOrigin(origins = "*")
 public class CareerController {
 
     private final CareerService careerService;

@@ -1,5 +1,6 @@
 package com.edupath.authservice.controller;
 
+import com.edupath.authservice.dto.ChangePasswordRequest;
 import com.edupath.authservice.dto.ForgotPasswordRequest;
 import com.edupath.authservice.dto.LoginRequest;
 import com.edupath.authservice.dto.LoginResponse;
@@ -53,11 +54,8 @@ public class AuthController {
     }
 
     @PostMapping("/change-password")
-    public ResponseEntity<Map<String, String>> changePassword(@RequestBody Map<String, String> request) {
-        String userId = request.get("userId");
-        String oldPassword = request.get("oldPassword");
-        String newPassword = request.get("newPassword");
-        authService.changePassword(userId, oldPassword, newPassword);
+    public ResponseEntity<Map<String, String>> changePassword(@Valid @RequestBody ChangePasswordRequest request) {
+        authService.changePassword(request.getOldPassword(), request.getNewPassword());
         return ResponseEntity.ok(Map.of("message", "Password changed successfully"));
     }
 
