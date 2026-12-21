@@ -84,6 +84,7 @@ public class StudentAiServiceImpl implements StudentAiService {
                         .studentName(student.getFullName())
                         .dropoutRisk(dropoutRisk)
                         .confidence(confidence)
+                        .status("SUCCESS")
                         .featureSummary(features)
                         .build();
             } else {
@@ -148,9 +149,24 @@ public class StudentAiServiceImpl implements StudentAiService {
             return java.util.Collections.emptyList();
         }
 
-        return allStudents.stream()
-                .map(student -> predictStudentDropoutRisk(student.getId()))
-                .collect(Collectors.toList());
+        List<DropoutRiskResponseDTO> results = new java.util.ArrayList<>(allStudents.size());
+        for (Student student : allStudents) {
+            try {
+                results.add(predictStudentDropoutRisk(student.getId()));
+            } catch (InsufficientDataException ex) {
+                log.warn("Admin batch dropout-risk skipped student ID {}: incomplete academic profile.", student.getId());
+                results.add(DropoutRiskResponseDTO.builder()
+                        .studentId(student.getId())
+                        .studentName(student.getFullName())
+                        .dropoutRisk("INSUFFICIENT_DATA")
+                        .confidence(null)
+                        .status("INSUFFICIENT_DATA")
+                        .message(ex.getMessage())
+                        .featureSummary(null)
+                        .build());
+            }
+        }
+        return results;
     }
 
 

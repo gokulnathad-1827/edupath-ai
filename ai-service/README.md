@@ -1,6 +1,12 @@
 # EduPath AI Microservice (`ai-service`)
 
-A lightweight **FastAPI** Python microservice for EduPath AI providing real AI-powered career guidance using the official **Google GenAI Python SDK (`google-genai`)**.
+A lightweight **FastAPI** Python microservice for EduPath AI providing:
+
+- **Local Ollama (`llama3.2:3b`)** career recommendations (via the secure local Ollama gateway)
+- **Local Random Forest ML model** dropout risk prediction (`model/edupath_dropout_risk_random_forest.pkl`)
+- **Local Ollama (`llama3.2:3b`)** dropout risk explanations and role-based recommendations
+
+No external cloud LLM API (such as Gemini) is required.
 
 ---
 
@@ -14,16 +20,25 @@ ai-service/
 │   ├── main.py
 │   ├── routes/
 │   │   ├── __init__.py
-│   │   └── career.py
+│   │   ├── career.py
+│   │   └── dropout.py
 │   ├── schemas/
 │   │   ├── __init__.py
-│   │   └── career.py
+│   │   ├── career.py
+│   │   ├── dropout.py
+│   │   └── dropout_explanation.py
 │   └── services/
 │       ├── __init__.py
-│       └── ai_service.py
+│       ├── ai_service.py
+│       ├── dropout_service.py
+│       └── ollama_service.py
 │
+├── model/
+│   └── edupath_dropout_risk_random_forest.pkl
+├── tests/
+│   └── test_ollama_service.py
+├── Dockerfile
 ├── requirements.txt
-├── .env
 ├── .gitignore
 └── README.md
 ```
@@ -32,18 +47,25 @@ ai-service/
 
 ## ⚙️ Environment Configuration (`.env`)
 
-- **Service Port**: `8084`
-- **CORS Allowed Origins**: `http://localhost:5173,http://127.0.0.1:5173`
-- **Gemini API Key**: `GEMINI_API_KEY=YOUR_GEMINI_API_KEY`
-- **Gemini Model**: `GEMINI_MODEL=gemini-2.5-flash`
+Configure in a local gitignored `ai-service/.env` file (or process environment):
+
+- **Service Port**: `PORT=8084`
+- **Service Host**: `HOST=0.0.0.0`
+- **CORS Allowed Origins**: `CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173`
+- **Ollama Gateway URL**: `OLLAMA_BASE_URL=http://127.0.0.1:11435` *(defaults to `http://localhost:11434` if unset; set to `:11435` to route through the secure gateway)*
+- **Ollama Model**: `OLLAMA_MODEL=llama3.2:3b`
+- **Ollama Gateway Bearer Token**: `OLLAMA_API_KEY=<same value as OLLAMA_GATEWAY_TOKEN>` *(required when using `ollama-gateway`; minimum 32 chars)*
+- **Optional Cloudflare Access (both required if used)**:
+  - `CF_ACCESS_CLIENT_ID=<client-id>`
+  - `CF_ACCESS_CLIENT_SECRET=<client-secret>`
 
 ---
 
 ## 🚀 How to Run in PowerShell
 
-### 1. Open PowerShell and Navigate to `ai-service`
+### 1. Navigate to `ai-service`
 ```powershell
-cd c:\Users\Gokulnath\Downloads\EduPathAI\ai-service
+cd ai-service
 ```
 
 ### 2. Install Dependencies
@@ -53,18 +75,19 @@ pip install -r requirements.txt
 
 ### 3. Start the FastAPI Server
 ```powershell
-C:\Users\Gokulnath\AppData\Local\Programs\Python\Python313\Scripts\uvicorn.exe app.main:app --port 8084 --reload
+uvicorn app.main:app --host 0.0.0.0 --port 8084 --reload
 ```
-or:
+
+### 4. Run Unit Tests
 ```powershell
-uvicorn app.main:app --port 8084 --reload
+python -m unittest discover -s tests -v
 ```
 
 ---
 
-## 🧪 API Verification & Sample Requests
+## 🧪 API Endpoints & Sample Requests
 
-### 1. Health Check Endpoint
+### 1. Health Check
 - **URL**: `GET http://localhost:8084/actuator/health`
 - **Response**:
 ```json
@@ -73,9 +96,10 @@ uvicorn app.main:app --port 8084 --reload
 }
 ```
 
-### 2. Real Gemini AI Career Recommendation Endpoint
+### 2. Career Recommendation (Local Ollama)
 - **URL**: `POST http://localhost:8084/api/ai/career-recommendation`
 - **Headers**: `Content-Type: application/json`
+- **Returns**: `200 OK` matching `CareerRecommendationResponse`, or `503 Service Unavailable` if Ollama/gateway is unreachable, rejects auth, times out, or returns invalid/incomplete JSON.
 - **Sample Request Body**:
 ```json
 {
@@ -94,56 +118,12 @@ uvicorn app.main:app --port 8084 --reload
 }
 ```
 
-- **Structured AI Response Body**:
-```json
-{
-  "summary": "The student exhibits strong analytical and technical aptitudes with an interest in computer science and mathematics.",
-  "topCareerRecommendations": [
-    {
-      "career": "AI / Machine Learning Engineer",
-      "matchPercentage": 92,
-      "reason": "Strong alignment with mathematics, computer science interests, and coding competition experience.",
-      "requiredSkills": [
-        "Python",
-        "Machine Learning",
-        "Linear Algebra",
-        "PyTorch / TensorFlow"
-      ]
-    },
-    {
-      "career": "Data Scientist",
-      "matchPercentage": 87,
-      "reason": "Good analytical and mathematical skill base suitable for data analysis and predictive modeling.",
-      "requiredSkills": [
-        "Python",
-        "Statistics",
-        "SQL",
-        "Data Visualization"
-      ]
-    }
-  ],
-  "recommendedSkillsToLearn": [
-    "Python",
-    "Machine Learning",
-    "SQL"
-  ],
-  "learningRoadmap": [
-    {
-      "step": 1,
-      "title": "Master Python Programming",
-      "description": "Build strong software engineering fundamentals using Python data structures and libraries."
-    },
-    {
-      "step": 2,
-      "title": "Mathematics & Statistics Foundations",
-      "description": "Study linear algebra, calculus, and probability concepts essential for AI algorithms."
-    },
-    {
-      "step": 3,
-      "title": "Applied Machine Learning & Projects",
-      "description": "Build end-to-end machine learning models and participate in hackathons."
-    }
-  ],
-  "finalAdvice": "Focus on building real-world open-source projects and maintaining your strong mathematical skills."
-}
-```
+### 3. Dropout Risk Prediction (Random Forest ML Model)
+- **URL**: `POST http://localhost:8084/api/ai/dropout-risk`
+- **Headers**: `Content-Type: application/json`
+- **Returns**: `{"dropout_risk": "<Low|Medium|High>", "confidence": <float>}` from `model/edupath_dropout_risk_random_forest.pkl`.
+
+### 4. Dropout Risk Explanation (Local Ollama)
+- **URL**: `POST http://localhost:8084/api/ai/dropout-explanation`
+- **Headers**: `Content-Type: application/json`
+- **Returns**: Structured explanation and role-based recommendations while preserving the ML model's `dropout_risk` and `confidence`. Returns graceful fallback (`ollama_available: false`) if Ollama is unavailable.

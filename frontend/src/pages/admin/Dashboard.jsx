@@ -164,19 +164,42 @@ const Dashboard = () => {
         setAllStudentsRisk(adminRisks);
         setRiskLoading(false);
 
-        // Sort students so HIGH risk comes first, then MEDIUM, then LOW
-        const riskOrder = { 'High': 1, 'Medium': 2, 'Low': 3 };
+        const isInsufficientData = (r) =>
+          r?.status === 'INSUFFICIENT_DATA' ||
+          (r?.dropoutRisk || r?.dropout_risk) === 'INSUFFICIENT_DATA';
+
+        const validRisks = adminRisks.filter(r => !isInsufficientData(r));
+
+        // Sort students so HIGH risk comes first, then MEDIUM, LOW, and incomplete profiles last
+        const riskOrder = { 'High': 1, 'Medium': 2, 'Low': 3, 'INSUFFICIENT_DATA': 4 };
         const sortedAtRisk = [...adminRisks].sort((a, b) => {
-          const rA = riskOrder[a.dropoutRisk || a.dropout_risk] || 4;
-          const rB = riskOrder[b.dropoutRisk || b.dropout_risk] || 4;
+          const rKeyA = isInsufficientData(a) ? 'INSUFFICIENT_DATA' : (a.dropoutRisk || a.dropout_risk);
+          const rKeyB = isInsufficientData(b) ? 'INSUFFICIENT_DATA' : (b.dropoutRisk || b.dropout_risk);
+          const rA = riskOrder[rKeyA] || 5;
+          const rB = riskOrder[rKeyB] || 5;
           if (rA !== rB) return rA - rB;
           return (b.confidence || 0) - (a.confidence || 0);
         });
 
         const formattedAtRiskList = sortedAtRisk.map(s => {
-          const risk = s.dropoutRisk || s.dropout_risk || 'Low';
-          const conf = s.confidence != null ? s.confidence : 0;
+          const incomplete = isInsufficientData(s);
+          const risk = incomplete ? 'INSUFFICIENT_DATA' : (s.dropoutRisk || s.dropout_risk || 'Low');
           const feat = s.featureSummary || s.feature_summary || {};
+          if (incomplete) {
+            return {
+              id: s.studentId,
+              name: s.studentName,
+              dept: 'Academic profile incomplete',
+              metric: 'Data Required',
+              risk: 'INSUFFICIENT_DATA',
+              confidence: null,
+              attendance: null,
+              academic: null,
+              message: s.message || 'Missing required academic profile fields (assignment_completion_rate, study_hours_per_day, behavior_score).',
+              status: 'muted'
+            };
+          }
+          const conf = s.confidence != null ? s.confidence : 0;
           return {
             id: s.studentId,
             name: s.studentName,
@@ -191,8 +214,8 @@ const Dashboard = () => {
         });
         setAtRiskList(formattedAtRiskList);
 
-        // Top Performing Students sorted by current_percentage / academic score
-        const sortedTop = [...adminRisks].sort((a, b) => {
+        // Top Performing Students sorted by current_percentage / academic score (complete profiles only)
+        const sortedTop = [...validRisks].sort((a, b) => {
           const fA = a.featureSummary || a.feature_summary || {};
           const fB = b.featureSummary || b.feature_summary || {};
           return (fB.current_percentage || 0) - (fA.current_percentage || 0);
@@ -212,17 +235,19 @@ const Dashboard = () => {
           setTopStudentsList(formattedTopList);
         }
 
-        // Aggregate summary metrics
+        // Aggregate summary metrics (do not fabricate risk levels for incomplete profiles)
         const totalStuds = adminRisks.length;
-        const highRiskCount = adminRisks.filter(r => (r.dropoutRisk || r.dropout_risk) === 'High').length;
-        const mediumRiskCount = adminRisks.filter(r => (r.dropoutRisk || r.dropout_risk) === 'Medium').length;
-        const lowRiskCount = adminRisks.filter(r => (r.dropoutRisk || r.dropout_risk) === 'Low').length;
+        const highRiskCount = validRisks.filter(r => (r.dropoutRisk || r.dropout_risk) === 'High').length;
+        const mediumRiskCount = validRisks.filter(r => (r.dropoutRisk || r.dropout_risk) === 'Medium').length;
+        const lowRiskCount = validRisks.filter(r => (r.dropoutRisk || r.dropout_risk) === 'Low').length;
+        const insufficientCount = adminRisks.length - validRisks.length;
 
         const summaryObj = {
           total_students: totalStuds,
           high_risk: highRiskCount,
           medium_risk: mediumRiskCount,
           low_risk: lowRiskCount,
+          insufficient_data: insufficientCount,
         };
         setAiSummary(summaryObj);
 
@@ -271,14 +296,14 @@ const Dashboard = () => {
           .then(res => setAttendancePieData(res?.pieData || []))
           .catch(err => console.error('[Admin Dashboard] Attendance Distribution API error:', err));
 
-        // Compute Performance Levels dynamically from student risk feature summaries
-        if (adminRisks.length > 0) {
+        // Compute Performance Levels dynamically from complete student risk feature summaries only
+        if (validRisks.length > 0) {
           let exc = 0, gd = 0, avg = 0, att = 0;
           let totalScoreSum = 0;
           let totalScoreCount = 0;
           let atRiskIntervention = 0;
 
-          adminRisks.forEach(r => {
+          validRisks.forEach(r => {
             const feat = r.featureSummary || r.feature_summary || {};
             const score = feat.current_percentage || 0;
             if (score > 0) {
@@ -304,18 +329,18 @@ const Dashboard = () => {
               { label: "Needs Attention (<50%)", count: att, fillClass: "danger", percentage: Math.round((att / totalScored) * 100) },
             ]);
             setAcademicSummary({
-              totalGraded: adminRisks.length,
+              totalGraded: validRisks.length,
               avgScore: totalScoreCount > 0 ? (totalScoreSum / totalScoreCount).toFixed(1) + '%' : '0%',
               atRiskCount: atRiskIntervention
             });
           }
         }
 
-        // Asynchronously fetch Ollama AI explanation for institutional insights
-        if (adminRisks.length > 0) {
-          const targetStudentRisk = adminRisks.find(r => (r.dropoutRisk || r.dropout_risk) === 'High') ||
-                                    adminRisks.find(r => (r.dropoutRisk || r.dropout_risk) === 'Medium') ||
-                                    adminRisks[0];
+        // Asynchronously fetch Ollama AI explanation for institutional insights (complete profiles only)
+        if (validRisks.length > 0) {
+          const targetStudentRisk = validRisks.find(r => (r.dropoutRisk || r.dropout_risk) === 'High') ||
+                                    validRisks.find(r => (r.dropoutRisk || r.dropout_risk) === 'Medium') ||
+                                    validRisks[0];
           fetchAiExplanation(targetStudentRisk);
         }
 

@@ -456,6 +456,11 @@
   background: #fee2e2;
 }
 
+.student-mini-metric.muted {
+  color: #475569;
+  background: #e2e8f0;
+}
+
 /* Responsive adjustments */
 @media (max-width: 1024px) {
   .chart-grid {

@@ -5,9 +5,19 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.routes.career import router as career_router
+from app.schemas.career import CareerAssessmentRequest, CareerRecommendationResponse
 from app.schemas.dropout import DropoutRiskRequest
 from app.schemas.dropout_explanation import DropoutExplanationRequest
-from app.services.ollama_service import OllamaService
+from app.services.ai_service import AIService
+from app.services.ollama_service import (
+    OllamaResponseError,
+    OllamaService,
+    OllamaServiceError,
+)
 
 
 def make_sample_request() -> DropoutExplanationRequest:
@@ -308,6 +318,322 @@ class TestOllamaServiceCloudflareAccess(unittest.TestCase):
         self.assertNotIn(api_key, combined_logs)
         self.assertNotIn(client_id, combined_logs)
         self.assertNotIn(client_secret, combined_logs)
+
+
+def make_sample_career_request() -> CareerAssessmentRequest:
+    return CareerAssessmentRequest(
+        interests=["Mathematics", "Computer Science"],
+        computerSkills="Advanced",
+        mathematicsSkills="Good",
+        communicationSkills="Good",
+        preferredWorkStyle="Individual",
+        overallPercentage=86.5,
+        careerGoal="Software / AI Engineer",
+        extraCurricularActivities="Coding club and hackathons",
+    )
+
+
+def make_career_generate_response(raw_response: str):
+    mock_response = MagicMock()
+    mock_response.raise_for_status.return_value = None
+    mock_response.json.return_value = {"response": raw_response}
+    return mock_response
+
+
+class TestOllamaCareerRecommendation(unittest.TestCase):
+    def _create_service(self, env_overrides: dict[str, str] | None = None) -> OllamaService:
+        base_env = {
+            "OLLAMA_BASE_URL": "http://127.0.0.1:11435",
+            "OLLAMA_MODEL": "llama3.2:3b",
+            "OLLAMA_API_KEY": "test-gateway-bearer-token-value-1234",
+        }
+        if env_overrides:
+            base_env.update(env_overrides)
+        with patch.dict(os.environ, base_env, clear=True):
+            return OllamaService()
+
+    def test_valid_json_response_uses_gateway_auth_and_schema(self):
+        token = "test-gateway-bearer-token-value-1234"
+        service = self._create_service({"OLLAMA_API_KEY": token})
+        payload_dict = {
+            "summary": "Strong quantitative and programming profile.",
+            "topCareerRecommendations": [
+                {
+                    "career": "Software Engineer",
+                    "matchPercentage": 91,
+                    "reason": "High computer skills and hackathon participation.",
+                    "requiredSkills": ["Python", "Data Structures", "Git"],
+                }
+            ],
+            "recommendedSkillsToLearn": ["Python", "SQL", "System Design"],
+            "learningRoadmap": [
+                {
+                    "step": 1,
+                    "title": "Core Programming",
+                    "description": "Practice Python and algorithmic problem solving.",
+                },
+                {
+                    "step": 2,
+                    "title": "Build Projects",
+                    "description": "Ship small full-stack or ML portfolio apps.",
+                },
+            ],
+            "finalAdvice": "Keep building hands-on projects and exploring internships.",
+        }
+        mock_res = make_career_generate_response(json.dumps(payload_dict))
+        cm_post, client_post = make_mock_client(post_response=mock_res)
+
+        with patch("app.services.ollama_service.httpx.Client", return_value=cm_post) as mock_client_cls:
+            with self.assertLogs("ollama_service", level="INFO") as captured:
+                result = service.generate_career_recommendation(make_sample_career_request())
+
+        self.assertIsInstance(result, CareerRecommendationResponse)
+        self.assertEqual(result.summary, payload_dict["summary"])
+        self.assertEqual(len(result.topCareerRecommendations), 1)
+        self.assertEqual(result.topCareerRecommendations[0].matchPercentage, 91)
+        self.assertEqual(result.recommendedSkillsToLearn, ["Python", "SQL", "System Design"])
+        self.assertEqual(len(result.learningRoadmap), 2)
+        self.assertEqual(result.learningRoadmap[0].step, 1)
+        self.assertEqual(result.finalAdvice, payload_dict["finalAdvice"])
+
+        mock_client_cls.assert_called_once_with(timeout=300.0)
+        args, kwargs = client_post.post.call_args
+        self.assertEqual(args[0], "http://127.0.0.1:11435/api/generate")
+        self.assertEqual(kwargs["headers"], {"Authorization": f"Bearer {token}"})
+        self.assertEqual(kwargs["json"]["model"], "llama3.2:3b")
+        self.assertFalse(kwargs["json"]["stream"])
+        self.assertEqual(kwargs["json"]["format"], "json")
+        self.assertEqual(kwargs["json"]["options"]["num_predict"], 1000)
+        self.assertNotIn(token, "\n".join(captured.output))
+
+    def test_markdown_code_fenced_json_is_parsed(self):
+        service = self._create_service()
+        inner_json = json.dumps(
+            {
+                "summary": "Balanced analytical profile.",
+                "topCareerRecommendations": [
+                    {
+                        "career": "Data Analyst",
+                        "matchPercentage": 84,
+                        "reason": "Strong math foundation.",
+                        "requiredSkills": ["SQL", "Excel", "Python"],
+                    }
+                ],
+                "recommendedSkillsToLearn": ["SQL", "Statistics"],
+                "learningRoadmap": [
+                    {
+                        "step": 1,
+                        "title": "Learn SQL",
+                        "description": "Master queries and joins.",
+                    }
+                ],
+                "finalAdvice": "Practice with public datasets.",
+            }
+        )
+        fenced = f"```json\n{inner_json}\n```"
+        cm_post, _ = make_mock_client(post_response=make_career_generate_response(fenced))
+
+        with patch("app.services.ollama_service.httpx.Client", return_value=cm_post):
+            result = service.generate_career_recommendation(make_sample_career_request())
+
+        self.assertIsInstance(result, CareerRecommendationResponse)
+        self.assertEqual(result.topCareerRecommendations[0].career, "Data Analyst")
+        self.assertEqual(result.topCareerRecommendations[0].matchPercentage, 84)
+
+    def test_numeric_values_returned_as_strings_are_coerced(self):
+        service = self._create_service()
+        payload = {
+            "summary": "Solid technical aptitude.",
+            "topCareerRecommendations": [
+                {
+                    "career": "AI Engineer",
+                    "matchPercentage": "92%",
+                    "reason": "Strong coding skills.",
+                    "requiredSkills": ["Python", "ML"],
+                },
+                {
+                    "career": "Systems Developer",
+                    "matchPercentage": "115.4",
+                    "reason": "Strong fundamentals.",
+                    "requiredSkills": "C++",
+                },
+            ],
+            "recommendedSkillsToLearn": ["Python", "Linear Algebra"],
+            "learningRoadmap": [
+                {
+                    "step": "1",
+                    "title": "Foundations",
+                    "description": "Study core math.",
+                },
+                {
+                    "step": "Step 2",
+                    "title": "Applied ML",
+                    "description": "Train baseline models.",
+                },
+            ],
+            "finalAdvice": "Stay consistent.",
+        }
+        cm_post, _ = make_mock_client(post_response=make_career_generate_response(json.dumps(payload)))
+
+        with patch("app.services.ollama_service.httpx.Client", return_value=cm_post):
+            result = service.generate_career_recommendation(make_sample_career_request())
+
+        self.assertEqual(result.topCareerRecommendations[0].matchPercentage, 92)
+        self.assertEqual(result.topCareerRecommendations[1].matchPercentage, 100)
+        self.assertEqual(result.topCareerRecommendations[1].requiredSkills, ["C++"])
+        self.assertEqual(result.learningRoadmap[0].step, 1)
+        self.assertEqual(result.learningRoadmap[1].step, 2)
+
+    def test_missing_or_invalid_response_fields_raise_error(self):
+        service = self._create_service()
+        invalid_payloads = [
+            "not valid json at all",
+            json.dumps(["a", "list", "not", "object"]),
+            json.dumps({}),
+            json.dumps(
+                {
+                    "summary": "",
+                    "topCareerRecommendations": [],
+                    "learningRoadmap": [],
+                    "finalAdvice": "Missing fields",
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "Has summary",
+                    "topCareerRecommendations": [
+                        {
+                            "career": "Engineer",
+                            "matchPercentage": "not-a-number",
+                            "reason": "Invalid percentage",
+                            "requiredSkills": ["Python"],
+                        }
+                    ],
+                    "learningRoadmap": [
+                        {"step": 1, "title": "Start", "description": "Begin"}
+                    ],
+                    "finalAdvice": "Keep learning.",
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "Has summary",
+                    "topCareerRecommendations": [
+                        {
+                            "career": "Engineer",
+                            "matchPercentage": 80,
+                            "reason": "Valid career item",
+                            "requiredSkills": ["Python"],
+                        }
+                    ],
+                    "learningRoadmap": [],
+                    "finalAdvice": "Keep learning.",
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "Has summary",
+                    "topCareerRecommendations": [
+                        {
+                            "career": "Engineer",
+                            "matchPercentage": 80,
+                            "reason": "Valid career item",
+                            "requiredSkills": ["Python"],
+                        }
+                    ],
+                    "learningRoadmap": [
+                        {"step": 1, "title": "Start", "description": "Begin"}
+                    ],
+                }
+            ),
+        ]
+
+        for raw in invalid_payloads:
+            with self.subTest(raw=raw[:60]):
+                cm_post, _ = make_mock_client(post_response=make_career_generate_response(raw))
+                with patch("app.services.ollama_service.httpx.Client", return_value=cm_post):
+                    with self.assertRaises(OllamaResponseError):
+                        service.generate_career_recommendation(make_sample_career_request())
+
+    def test_connection_failure_and_timeout_raise_service_error(self):
+        service = self._create_service()
+        for side_effect, expected_msg in [
+            (httpx.ConnectError("Connection refused"), "unavailable"),
+            (httpx.ReadTimeout("Timed out"), "timed out"),
+        ]:
+            with self.subTest(error=type(side_effect).__name__):
+                cm_post, _ = make_mock_client(post_side_effect=side_effect)
+                with patch("app.services.ollama_service.httpx.Client", return_value=cm_post):
+                    with self.assertRaisesRegex(OllamaServiceError, expected_msg):
+                        service.generate_career_recommendation(make_sample_career_request())
+
+    def test_authentication_failure_does_not_leak_token(self):
+        token = "super-secret-gateway-token-9876543210"
+        service = self._create_service({"OLLAMA_API_KEY": token})
+
+        for status_code in (401, 403):
+            with self.subTest(status_code=status_code):
+                req = httpx.Request("POST", "http://127.0.0.1:11435/api/generate")
+                res = httpx.Response(status_code, request=req, json={"detail": "Unauthorized"})
+                http_err = httpx.HTTPStatusError("Unauthorized", request=req, response=res)
+                mock_response = MagicMock()
+                mock_response.raise_for_status.side_effect = http_err
+                cm_post, _ = make_mock_client(post_response=mock_response)
+
+                with patch("app.services.ollama_service.httpx.Client", return_value=cm_post):
+                    with self.assertLogs("ollama_service", level="ERROR") as captured:
+                        with self.assertRaisesRegex(OllamaServiceError, "authentication failed") as exc_ctx:
+                            service.generate_career_recommendation(make_sample_career_request())
+
+                self.assertNotIn(token, str(exc_ctx.exception))
+                self.assertNotIn(token, "\n".join(captured.output))
+
+    def test_ai_service_delegates_without_gemini_env_and_route_returns_schema(self):
+        expected = CareerRecommendationResponse(
+            summary="Analytical thinker.",
+            topCareerRecommendations=[
+                {
+                    "career": "Backend Developer",
+                    "matchPercentage": 88,
+                    "reason": "Strong CS interest.",
+                    "requiredSkills": ["Python", "APIs"],
+                }
+            ],
+            recommendedSkillsToLearn=["Python", "Databases"],
+            learningRoadmap=[
+                {"step": 1, "title": "Learn FastAPI", "description": "Build REST APIs."}
+            ],
+            finalAdvice="Focus on fundamentals.",
+        )
+
+        # Ensure neither GEMINI_API_KEY nor GEMINI_MODEL is needed
+        with patch.dict(os.environ, {}, clear=True):
+            with patch(
+                "app.services.ai_service.ollama_service.generate_career_recommendation",
+                return_value=expected,
+            ) as mock_gen:
+                ai_svc = AIService()
+                result = ai_svc.process_career_assessment(make_sample_career_request())
+        mock_gen.assert_called_once()
+        self.assertEqual(result, expected)
+
+        test_app = FastAPI()
+        test_app.include_router(career_router)
+        client = TestClient(test_app)
+        req_body = make_sample_career_request().model_dump()
+
+        with patch("app.routes.career.ai_service_instance.process_career_assessment", return_value=expected):
+            ok_res = client.post("/api/ai/career-recommendation", json=req_body)
+        self.assertEqual(ok_res.status_code, 200)
+        self.assertEqual(ok_res.json(), expected.model_dump())
+
+        with patch(
+            "app.routes.career.ai_service_instance.process_career_assessment",
+            side_effect=OllamaServiceError("Ollama service is unavailable."),
+        ):
+            fail_res = client.post("/api/ai/career-recommendation", json=req_body)
+        self.assertEqual(fail_res.status_code, 503)
+        self.assertEqual(fail_res.json()["detail"], "Ollama service is unavailable.")
 
 
 if __name__ == "__main__":

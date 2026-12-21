@@ -1,5 +1,7 @@
 import { edupathApiClient, aiApiClient } from '../config/apiConfig';
 
+let adminDropoutRiskInFlight = null;
+
 export const edupathApi = {
 
   // Student endpoints
@@ -106,57 +108,19 @@ export const edupathApi = {
   },
 
   getDropoutExplanation: async (payload) => {
-    const res = await aiApiClient.post('/api/ai/dropout-explanation', payload);
+    const res = await aiApiClient.post('/api/ai/dropout-explanation', payload, {
+      timeout: 300000,
+    });
     return res.data;
   },
 
-  // Parent endpoints
-  getParentById: async (id) => {
-    const res = await edupathApiClient.get(`/api/parents/${id}`);
-    return res.data;
-  },
-
-  getParentByUserId: async (userId) => {
-    const res = await edupathApiClient.get(`/api/parents/user/${userId}`);
-    return res.data;
-  },
-
-  getParentByEmail: async (email) => {
-    const res = await edupathApiClient.get(`/api/parents/email/${email}`);
-    return res.data;
-  },
-
+  // Parent AI endpoint
   getParentChildDropoutRisk: async (parentId) => {
     const res = await edupathApiClient.get(`/api/ai/students/parent/${parentId}/dropout-risk`);
     return res.data;
   },
 
-  // Counselor endpoints
-  getAllCounselors: async () => {
-    const res = await edupathApiClient.get('/api/counselors');
-    return res.data;
-  },
-
-  getCounselorById: async (id) => {
-    const res = await edupathApiClient.get(`/api/counselors/${id}`);
-    return res.data;
-  },
-
-  getCounselorByUserId: async (userId) => {
-    const res = await edupathApiClient.get(`/api/counselors/user/${userId}`);
-    return res.data;
-  },
-
-  getCounselorByEmail: async (email) => {
-    const res = await edupathApiClient.get(`/api/counselors/email/${email}`);
-    return res.data;
-  },
-
-  getCounselorStudentsDropoutRisk: async (counselorId) => {
-    const res = await edupathApiClient.get(`/api/ai/students/counselor/${counselorId}/dropout-risk`);
-    return res.data;
-  },
-
+  // Counselor report endpoints
   getCounselorReport: async (counselorId) => {
     const res = await edupathApiClient.get(`/api/counselors/${counselorId}/report`);
     return res.data;
@@ -206,8 +170,20 @@ export const edupathApi = {
   },
 
   getAdminStudentsDropoutRisk: async () => {
-    const res = await edupathApiClient.get('/api/ai/students/admin/dropout-risk');
-    return res.data;
+    if (adminDropoutRiskInFlight) {
+      return adminDropoutRiskInFlight;
+    }
+
+    adminDropoutRiskInFlight = edupathApiClient
+      .get('/api/ai/students/admin/dropout-risk', {
+        timeout: 300000,
+      })
+      .then((res) => res.data)
+      .finally(() => {
+        adminDropoutRiskInFlight = null;
+      });
+
+    return adminDropoutRiskInFlight;
   },
 
   getAdminStudentGrowth: async () => {

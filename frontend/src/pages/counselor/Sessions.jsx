@@ -446,9 +446,9 @@ const Sessions = () => {
                 message={`Are you sure you want to delete the counseling session for ${deleteModalSession?.student}? This action cannot be undone.`}
                 confirmText="Delete Session"
                 cancelText="Cancel"
-                isDanger={true}
+                loading={loading}
                 onConfirm={handleConfirmDelete}
-                onCancel={() => setDeleteModalSession(null)}
+                onClose={() => setDeleteModalSession(null)}
             />
         </div>
     );

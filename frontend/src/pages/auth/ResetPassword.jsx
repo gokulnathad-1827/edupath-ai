@@ -48,7 +48,11 @@ const ResetPassword = () => {
       setSuccess(true);
     } catch (err) {
       console.error('[ResetPassword Error]', err);
-      const errMsg = err?.response?.data?.message || err?.message || 'Failed to reset password. The link may have expired or already been used.';
+      const errMsg =
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
+        'Failed to reset password. The link may have expired or already been used.';
       setError(errMsg);
     } finally {
       setLoading(false);

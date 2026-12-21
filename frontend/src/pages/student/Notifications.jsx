@@ -28,10 +28,17 @@ const Notifications = () => {
     const fetchNotifications = async () => {
       try {
         setLoading(true);
-        const userStr = localStorage.getItem('user');
-        const user = userStr ? JSON.parse(userStr) : null;
+        const userStr = localStorage.getItem('edupath_user');
+        let user = null;
+        if (userStr) {
+          try {
+            user = JSON.parse(userStr);
+          } catch {
+            user = null;
+          }
+        }
         const userId = user?.id || user?.userId;
-        const role = user?.role;
+        const role = user?.role || localStorage.getItem('edupath_role');
 
         const data = userId 
           ? await notificationApi.getNotificationsForUser(userId, role)

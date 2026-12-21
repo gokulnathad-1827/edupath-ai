@@ -1,10 +1,23 @@
 import axios from 'axios';
 
-const AUTH_URL = '/auth-service';
-const EDUPATH_URL = '/edupath-service';
-const CAREER_URL = '/career-service';
-const COURSE_URL = '/course-service';
-const AI_URL = '/ai-service';
+const normalizeBaseUrl = (envValue, devFallback, envName) => {
+  const trimmed = typeof envValue === 'string' ? envValue.trim().replace(/\/+$/, '') : '';
+  if (trimmed) {
+    return trimmed;
+  }
+  if (import.meta.env.PROD) {
+    console.error(
+      `[API Config] Missing ${envName} in production build. Falling back to ${devFallback}, which requires a reverse proxy.`
+    );
+  }
+  return devFallback;
+};
+
+const AUTH_URL = normalizeBaseUrl(import.meta.env.VITE_AUTH_URL, '/auth-service', 'VITE_AUTH_URL');
+const EDUPATH_URL = normalizeBaseUrl(import.meta.env.VITE_EDUPATH_URL, '/edupath-service', 'VITE_EDUPATH_URL');
+const CAREER_URL = normalizeBaseUrl(import.meta.env.VITE_CAREER_URL, '/career-service', 'VITE_CAREER_URL');
+const COURSE_URL = normalizeBaseUrl(import.meta.env.VITE_COURSE_URL, '/course-service', 'VITE_COURSE_URL');
+const AI_URL = normalizeBaseUrl(import.meta.env.VITE_AI_URL, '/ai-service', 'VITE_AI_URL');
 
 export const API_URLS = {
   auth: AUTH_URL,
@@ -18,7 +31,6 @@ const PUBLIC_AUTH_ENDPOINTS = [
   '/auth/login',
   '/auth/register',
   '/auth/refresh-token',
-  '/auth/change-password',
   '/auth/forgot-password',
   '/auth/reset-password',
 ];
@@ -32,6 +44,7 @@ const isExpiredTokenError = (error) => {
   const msg = (
     error.response?.data?.message ||
     error.response?.data?.error ||
+    error.response?.data?.detail ||
     error.message ||
     ''
   ).toLowerCase();
@@ -44,6 +57,19 @@ const isExpiredTokenError = (error) => {
   );
 };
 
+const extractErrorMessage = (error) => {
+  const data = error.response?.data;
+  const candidate =
+    data?.message ||
+    data?.error ||
+    data?.detail ||
+    (typeof data === 'string' && data.trim() ? data.trim() : '') ||
+    error.message ||
+    'An unexpected server error occurred.';
+
+  return typeof candidate === 'string' ? candidate : JSON.stringify(candidate);
+};
+
 const clearAuthStorage = () => {
   localStorage.removeItem('edupath_token');
   localStorage.removeItem('edupath_user');
@@ -51,10 +77,10 @@ const clearAuthStorage = () => {
   localStorage.removeItem('edupath_permissions');
 };
 
-const createApiClient = (baseURL) => {
+const createApiClient = (baseURL, { timeout = 15000, attachAuth = true } = {}) => {
   const instance = axios.create({
     baseURL,
-    timeout: 15000,
+    timeout,
     headers: {
       'Content-Type': 'application/json',
     },
@@ -64,7 +90,7 @@ const createApiClient = (baseURL) => {
     (config) => {
       const url = config.url || '';
 
-      if (isPublicEndpoint(url)) {
+      if (!attachAuth || isPublicEndpoint(url)) {
         delete config.headers.Authorization;
       } else {
         const token = localStorage.getItem('edupath_token');
@@ -87,10 +113,10 @@ const createApiClient = (baseURL) => {
       const currentRole = localStorage.getItem('edupath_role') || 'Unknown';
       const url = originalRequest?.url || 'Unknown Endpoint';
 
-      if (status === 401) {
+      if (attachAuth && status === 401) {
         const storedToken = localStorage.getItem('edupath_token');
 
-        if (storedToken && !originalRequest._retry && !isPublicEndpoint(url)) {
+        if (storedToken && originalRequest && !originalRequest._retry && !isPublicEndpoint(url)) {
           originalRequest._retry = true;
 
           try {
@@ -119,7 +145,7 @@ const createApiClient = (baseURL) => {
         if (window.location.pathname !== '/login') {
           window.location.href = '/login';
         }
-      } else if (status === 403) {
+      } else if (attachAuth && status === 403) {
         if (isExpiredTokenError(error)) {
           clearAuthStorage();
           sessionStorage.setItem(
@@ -138,18 +164,26 @@ const createApiClient = (baseURL) => {
             `Endpoint: ${url}\n` +
             `Current User Role: ${currentRole}\n` +
             `JWT Attached: ${tokenPresent}\n` +
-            `Message: ${error.response?.data?.message || 'Access Denied / Insufficient Permissions'}`
+            `Message: ${extractErrorMessage(error)}`
           );
         }
       }
 
-      const errorMessage =
-        error.response?.data?.message ||
-        error.response?.data?.error ||
-        error.message ||
-        'An unexpected server error occurred.';
+      const errorMessage = extractErrorMessage(error);
+      const normalizedError = error instanceof Error ? error : new Error(errorMessage);
+      normalizedError.message = errorMessage;
 
-      return Promise.reject(new Error(errorMessage));
+      if (error.response !== undefined && normalizedError.response === undefined) {
+        normalizedError.response = error.response;
+      }
+      if (status !== undefined && normalizedError.status === undefined) {
+        normalizedError.status = status;
+      }
+      if (error.response?.data !== undefined && normalizedError.data === undefined) {
+        normalizedError.data = error.response.data;
+      }
+
+      return Promise.reject(normalizedError);
     }
   );
 
@@ -160,4 +194,4 @@ export const authApiClient = createApiClient(AUTH_URL);
 export const edupathApiClient = createApiClient(EDUPATH_URL);
 export const careerApiClient = createApiClient(CAREER_URL);
 export const courseApiClient = createApiClient(COURSE_URL);
-export const aiApiClient = createApiClient(AI_URL);
+export const aiApiClient = createApiClient(AI_URL, { timeout: 60000, attachAuth: false });

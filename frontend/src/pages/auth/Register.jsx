@@ -88,7 +88,7 @@ const Register = () => {
       setLoading(true);
       setError('');
 
-      // Send POST http://localhost:8081/auth/register via authApi
+      // Send POST /auth/register via authApi (auth-service)
       await authApi.register({
         fullName: form.fullName.trim(),
         email: form.email.trim(),
@@ -105,8 +105,9 @@ const Register = () => {
       }, 1500);
     } catch (err) {
       const apiErrorMsg =
-        err?.message ||
         err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
         'Registration failed. Please try again.';
       setError(apiErrorMsg);
     } finally {

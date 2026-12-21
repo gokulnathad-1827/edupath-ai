@@ -17,5 +17,9 @@ public class DropoutRiskResponseDTO {
 
     private Double confidence;
 
+    private String status;
+
+    private String message;
+
     private StudentAiFeatureDTO featureSummary;
 }

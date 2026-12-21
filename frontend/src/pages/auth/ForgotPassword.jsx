@@ -25,7 +25,11 @@ const ForgotPassword = () => {
       setSent(true);
     } catch (err) {
       console.error('[ForgotPassword Error]', err);
-      const errMsg = err?.response?.data?.message || err?.message || 'Failed to send reset link. Please check your backend connection.';
+      const errMsg =
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
+        'Failed to send reset link. Please check your backend connection.';
       setError(errMsg);
     } finally {
       setLoading(false);

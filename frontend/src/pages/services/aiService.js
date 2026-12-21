@@ -19,7 +19,9 @@ export const aiService = {
       extraCurricularActivities: assessmentData.extraCurricularActivities || assessmentData.extraCurricular || '',
     };
 
-    const res = await aiApiClient.post('/api/ai/career-recommendation', payload);
+    const res = await aiApiClient.post('/api/ai/career-recommendation', payload, {
+      timeout: 300000,
+    });
     return res.data;
   },
 
@@ -37,13 +39,12 @@ export const aiService = {
     return null;
   },
 
-  getDropoutRisk: async () => {
-    try {
-      const res = await edupathApiClient.get('/ai/dropout-risk');
-      return res.data;
-    } catch {
-      return { risk: 18, label: 'Low', advice: 'Keep up the great work!' };
+  getDropoutRisk: async (studentId) => {
+    if (!studentId) {
+      throw new Error('studentId is required to fetch dropout risk.');
     }
+    const res = await edupathApiClient.get(`/api/ai/students/${studentId}/dropout-risk`);
+    return res.data;
   },
 
   getAllCareersFromService: async () => {
