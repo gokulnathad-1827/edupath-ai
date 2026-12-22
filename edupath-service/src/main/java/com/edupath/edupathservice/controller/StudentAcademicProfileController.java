@@ -16,7 +16,7 @@ public class StudentAcademicProfileController {
     private final StudentAcademicProfileService profileService;
 
     @GetMapping("/{studentId}")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'TEACHER', 'COUNSELOR', 'PARENT', 'STUDENT')")
     public ResponseEntity<StudentAcademicProfileDTO> getProfile(
             @PathVariable Long studentId
     ) {
@@ -24,7 +24,7 @@ public class StudentAcademicProfileController {
     }
 
     @PostMapping("/{studentId}")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'TEACHER', 'COUNSELOR')")
     public ResponseEntity<StudentAcademicProfileDTO> saveProfile(
             @PathVariable Long studentId,
             @Valid @RequestBody StudentAcademicProfileDTO dto

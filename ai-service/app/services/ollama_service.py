@@ -128,7 +128,7 @@ class OllamaService:
         try:
             headers = self._build_headers()
         except ValueError as err:
-            logger.error(f"Ollama Cloudflare Access configuration error: {err}")
+            logger.error("Ollama Cloudflare Access configuration error: %s", type(err).__name__)
             return False
 
         try:
@@ -369,7 +369,7 @@ Provide a concise JSON response with these exact keys:
             )
 
         except Exception as err:
-            logger.warning(f"Ollama integration error: {err}. Returning fallback response.")
+            logger.warning("Ollama integration error (%s). Returning fallback response.", type(err).__name__)
             return self._build_fallback_response(request)
 
     def _parse_json_response(self, text: str) -> dict:
@@ -396,7 +396,7 @@ Provide a concise JSON response with these exact keys:
                     return parsed if isinstance(parsed, dict) else {}
                 except json.JSONDecodeError:
                     pass
-            logger.error(f"Failed to parse JSON from Ollama output: {text[:200]}")
+            logger.error("Failed to parse JSON from Ollama output.")
             return {}
 
     def _ensure_non_empty_str(self, val) -> str | None:

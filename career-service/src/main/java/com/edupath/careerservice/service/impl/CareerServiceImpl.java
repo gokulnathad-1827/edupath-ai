@@ -1,6 +1,7 @@
 package com.edupath.careerservice.service.impl;
 
 import com.edupath.careerservice.entity.Career;
+import com.edupath.careerservice.exception.ResourceNotFoundException;
 import com.edupath.careerservice.repository.CareerRepository;
 import com.edupath.careerservice.service.CareerService;
 
@@ -19,6 +20,7 @@ public class CareerServiceImpl implements CareerService {
 
     @Override
     public Career createCareer(Career career) {
+        career.setId(null);
         return careerRepository.save(career);
     }
 
@@ -32,7 +34,7 @@ public class CareerServiceImpl implements CareerService {
 
         return careerRepository.findById(id)
                 .orElseThrow(() ->
-                        new RuntimeException(
+                        new ResourceNotFoundException(
                                 "Career not found with id: " + id
                         )
                 );

@@ -4,18 +4,20 @@ import com.edupath.edupathservice.dto.CounselingSessionDTO;
 import com.edupath.edupathservice.entity.CounselingSession;
 import com.edupath.edupathservice.entity.Counselor;
 import com.edupath.edupathservice.entity.Student;
+import com.edupath.edupathservice.exception.DuplicateResourceException;
 import com.edupath.edupathservice.exception.ResourceNotFoundException;
 import com.edupath.edupathservice.repository.CounselingSessionRepository;
-import com.edupath.edupathservice.repository.CounselorRepository;
 import com.edupath.edupathservice.repository.StudentRepository;
+import com.edupath.edupathservice.security.CurrentUserAccessService;
 import com.edupath.edupathservice.service.CounselingSessionService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Collectors;
 
 @Service
@@ -24,48 +26,13 @@ import java.util.stream.Collectors;
 public class CounselingSessionServiceImpl implements CounselingSessionService {
 
     private final CounselingSessionRepository sessionRepository;
-    private final CounselorRepository counselorRepository;
     private final StudentRepository studentRepository;
+    private final CurrentUserAccessService accessService;
 
     private String getBadgeType(String status) {
         if ("Completed".equalsIgnoreCase(status)) return "success";
         if ("In Progress".equalsIgnoreCase(status)) return "warning";
         return "primary";
-    }
-
-    private Counselor getOrCreateDefaultCounselor() {
-        Counselor counselor = counselorRepository.findAll().stream().findFirst().orElse(null);
-        if (counselor == null) {
-            counselor = Counselor.builder()
-                    .counselorId("CNS-1001")
-                    .fullName("Dr. Michael Vance")
-                    .email("counselor@edupath.com")
-                    .phoneNumber("9876543210")
-                    .qualification("Ph.D")
-                    .specialization("Student Psychology & Counseling")
-                    .officeLocation("Building B, Room 204")
-                    .status("ACTIVE")
-                    .joiningDate(LocalDate.now())
-                    .build();
-            counselor = counselorRepository.save(counselor);
-        }
-        return counselor;
-    }
-
-    private Student getOrCreateDefaultStudent() {
-        Student student = studentRepository.findAll().stream().findFirst().orElse(null);
-        if (student == null) {
-            student = Student.builder()
-                    .studentId("STU-1001")
-                    .admissionNumber("ADM-1001")
-                    .fullName("Rahul Kumar")
-                    .className("10")
-                    .section("A")
-                    .status("ACTIVE")
-                    .build();
-            student = studentRepository.save(student);
-        }
-        return student;
     }
 
     private CounselingSessionDTO toDTO(CounselingSession entity) {
@@ -85,7 +52,7 @@ public class CounselingSessionServiceImpl implements CounselingSessionService {
                 .issue(entity.getIssue() != null ? entity.getIssue() : "General Consultation")
                 .status(statusStr)
                 .notes(entity.getNotes())
-                .counselorName(entity.getCounselorName() != null ? entity.getCounselorName() : "Dr. Michael Vance")
+                .counselorName(entity.getCounselorName())
                 .badgeType(getBadgeType(statusStr))
                 .build();
     }
@@ -95,30 +62,51 @@ public class CounselingSessionServiceImpl implements CounselingSessionService {
     public CounselingSessionDTO createSession(CounselingSessionDTO dto) {
         String studentName = dto.getStudent() != null && !dto.getStudent().trim().isEmpty()
                 ? dto.getStudent().trim()
-                : (dto.getStudentName() != null && !dto.getStudentName().trim().isEmpty() ? dto.getStudentName().trim() : "Student");
+                : (dto.getStudentName() != null && !dto.getStudentName().trim().isEmpty() ? dto.getStudentName().trim() : null);
+
+        if (studentName == null) {
+            throw new IllegalArgumentException("Student name is required.");
+        }
 
         String sDate = dto.getDate() != null && !dto.getDate().trim().isEmpty()
                 ? dto.getDate().trim()
-                : (dto.getSessionDate() != null && !dto.getSessionDate().trim().isEmpty() ? dto.getSessionDate().trim() : "15 Jul 2026");
+                : (dto.getSessionDate() != null && !dto.getSessionDate().trim().isEmpty() ? dto.getSessionDate().trim() : null);
 
         String sTime = dto.getTime() != null && !dto.getTime().trim().isEmpty()
                 ? dto.getTime().trim()
-                : (dto.getSessionTime() != null && !dto.getSessionTime().trim().isEmpty() ? dto.getSessionTime().trim() : "10:00 AM");
+                : (dto.getSessionTime() != null && !dto.getSessionTime().trim().isEmpty() ? dto.getSessionTime().trim() : null);
 
-        Counselor defaultCounselor = getOrCreateDefaultCounselor();
-        Student defaultStudent = getOrCreateDefaultStudent();
+        Counselor ownerCounselor = null;
+        if (accessService.isCounselor()) {
+            ownerCounselor = accessService.findCurrentCounselor()
+                    .orElseThrow(() -> new AccessDeniedException("Access denied"));
+        }
+
+        Student matchedStudent = resolveUniqueStudentByName(studentName);
+
+        if (!accessService.isAdmin()) {
+            if (matchedStudent == null) {
+                throw new IllegalArgumentException("Matching student record not found.");
+            }
+            accessService.requireStudentStaffWriteAccess(matchedStudent);
+        }
+
+        String resolvedStudentName = matchedStudent != null ? matchedStudent.getFullName() : studentName;
+        String counselorDisplayName = ownerCounselor != null && ownerCounselor.getFullName() != null
+                ? ownerCounselor.getFullName()
+                : (dto.getCounselorName() != null && !dto.getCounselorName().trim().isEmpty() ? dto.getCounselorName().trim() : null);
 
         CounselingSession session = CounselingSession.builder()
-                .studentName(studentName)
+                .studentName(resolvedStudentName)
                 .classSection(dto.getClassSection() != null && !dto.getClassSection().trim().isEmpty() ? dto.getClassSection().trim() : "Class 10-A")
                 .sessionDate(sDate)
                 .sessionTime(sTime)
                 .issue(dto.getIssue() != null && !dto.getIssue().trim().isEmpty() ? dto.getIssue().trim() : "Academic Counseling")
                 .status(dto.getStatus() != null && !dto.getStatus().trim().isEmpty() ? dto.getStatus().trim() : "Scheduled")
                 .notes(dto.getNotes() != null && !dto.getNotes().trim().isEmpty() ? dto.getNotes().trim() : "Scheduled session.")
-                .counselorName(dto.getCounselorName() != null && !dto.getCounselorName().trim().isEmpty() ? dto.getCounselorName().trim() : (defaultCounselor.getFullName() != null ? defaultCounselor.getFullName() : "Dr. Michael Vance"))
-                .counselor(defaultCounselor)
-                .student(defaultStudent)
+                .counselorName(counselorDisplayName)
+                .counselor(ownerCounselor)
+                .student(matchedStudent)
                 .createdAt(LocalDateTime.now())
                 .build();
 
@@ -131,10 +119,27 @@ public class CounselingSessionServiceImpl implements CounselingSessionService {
         CounselingSession session = sessionRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("CounselingSession", "id", id));
 
-        if (dto.getStudent() != null || dto.getStudentName() != null) {
-            String s = dto.getStudent() != null && !dto.getStudent().trim().isEmpty() ? dto.getStudent().trim() : dto.getStudentName();
-            if (s != null && !s.trim().isEmpty()) {
-                session.setStudentName(s.trim());
+        verifySessionOwnership(session);
+
+        String requestedName = dto.getStudent() != null && !dto.getStudent().trim().isEmpty()
+                ? dto.getStudent().trim()
+                : (dto.getStudentName() != null && !dto.getStudentName().trim().isEmpty() ? dto.getStudentName().trim() : null);
+
+        if (requestedName != null) {
+            String existingName = session.getStudentName() == null ? "" : session.getStudentName().trim();
+            if (!requestedName.equalsIgnoreCase(existingName)) {
+                Student target = resolveUniqueStudentByName(requestedName);
+                if (target == null) {
+                    throw new IllegalArgumentException("Matching student record not found.");
+                }
+                if (!accessService.isAdmin()) {
+                    accessService.requireStudentStaffWriteAccess(target);
+                    if (session.getStudent() != null && !session.getStudent().getId().equals(target.getId())) {
+                        throw new AccessDeniedException("Access denied");
+                    }
+                }
+                session.setStudent(target);
+                session.setStudentName(target.getFullName());
             }
         }
         if (dto.getClassSection() != null && !dto.getClassSection().trim().isEmpty()) {
@@ -161,7 +166,7 @@ public class CounselingSessionServiceImpl implements CounselingSessionService {
         if (dto.getNotes() != null && !dto.getNotes().trim().isEmpty()) {
             session.setNotes(dto.getNotes().trim());
         }
-        if (dto.getCounselorName() != null && !dto.getCounselorName().trim().isEmpty()) {
+        if (accessService.isAdmin() && dto.getCounselorName() != null && !dto.getCounselorName().trim().isEmpty()) {
             session.setCounselorName(dto.getCounselorName().trim());
         }
 
@@ -173,78 +178,24 @@ public class CounselingSessionServiceImpl implements CounselingSessionService {
     public CounselingSessionDTO getSessionById(Long id) {
         CounselingSession session = sessionRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("CounselingSession", "id", id));
+        verifySessionOwnership(session);
         return toDTO(session);
     }
 
     @Override
-    @Transactional
+    @Transactional(readOnly = true)
     public List<CounselingSessionDTO> getAllSessions() {
-        List<CounselingSession> list = sessionRepository.findAll();
-
-        if (list.isEmpty()) {
-            Counselor defaultCounselor = getOrCreateDefaultCounselor();
-            Student defaultStudent = getOrCreateDefaultStudent();
-
-            CounselingSession s1 = sessionRepository.save(CounselingSession.builder()
-                    .studentName("Rahul Kumar")
-                    .classSection("Class 10-A")
-                    .sessionDate("10 Jul 2026")
-                    .sessionTime("10:00 AM")
-                    .issue("Academic Stress")
-                    .status("Completed")
-                    .notes("Student discussed experiencing anxiety regarding upcoming final exams. Recommended time management techniques and scheduled a follow-up.")
-                    .counselorName(defaultCounselor.getFullName() != null ? defaultCounselor.getFullName() : "Dr. Michael Vance")
-                    .counselor(defaultCounselor)
-                    .student(defaultStudent)
-                    .createdAt(LocalDateTime.now())
-                    .build());
-
-            CounselingSession s2 = sessionRepository.save(CounselingSession.builder()
-                    .studentName("Priya Sharma")
-                    .classSection("Class 9-A")
-                    .sessionDate("10 Jul 2026")
-                    .sessionTime("11:30 AM")
-                    .issue("Career Guidance")
-                    .status("Scheduled")
-                    .notes("Discussed potential paths in Engineering and Computer Science. Recommended taking the EduPath AI Career Assessment.")
-                    .counselorName(defaultCounselor.getFullName() != null ? defaultCounselor.getFullName() : "Dr. Michael Vance")
-                    .counselor(defaultCounselor)
-                    .student(defaultStudent)
-                    .createdAt(LocalDateTime.now())
-                    .build());
-
-            CounselingSession s3 = sessionRepository.save(CounselingSession.builder()
-                    .studentName("Arun Prakash")
-                    .classSection("Class 11-A")
-                    .sessionDate("10 Jul 2026")
-                    .sessionTime("2:00 PM")
-                    .issue("Low Attendance")
-                    .status("In Progress")
-                    .notes("Addressed attendance drop in Science. Set up a tracking schedule and scheduled a parent alignment meet next week.")
-                    .counselorName(defaultCounselor.getFullName() != null ? defaultCounselor.getFullName() : "Dr. Michael Vance")
-                    .counselor(defaultCounselor)
-                    .student(defaultStudent)
-                    .createdAt(LocalDateTime.now())
-                    .build());
-
-            CounselingSession s4 = sessionRepository.save(CounselingSession.builder()
-                    .studentName("Meena Lakshmi")
-                    .classSection("Class 12-A")
-                    .sessionDate("11 Jul 2026")
-                    .sessionTime("9:30 AM")
-                    .issue("Personal Counseling")
-                    .status("Scheduled")
-                    .notes("Initial consultation regarding class adjustment issues. Set goals to improve school engagement.")
-                    .counselorName(defaultCounselor.getFullName() != null ? defaultCounselor.getFullName() : "Dr. Michael Vance")
-                    .counselor(defaultCounselor)
-                    .student(defaultStudent)
-                    .createdAt(LocalDateTime.now())
-                    .build());
-
-            list = List.of(s1, s2, s3, s4);
+        if (accessService.isAdmin()) {
+            return sessionRepository.findAll().stream().map(this::toDTO).collect(Collectors.toList());
         }
-
-        return list.stream().map(this::toDTO).collect(Collectors.toList());
+        if (accessService.isCounselor()) {
+            Counselor counselor = accessService.findCurrentCounselor()
+                    .orElseThrow(() -> new AccessDeniedException("Access denied"));
+            return sessionRepository.findByCounselor(counselor).stream()
+                    .map(this::toDTO)
+                    .collect(Collectors.toList());
+        }
+        throw new AccessDeniedException("Access denied");
     }
 
     @Override
@@ -252,7 +203,33 @@ public class CounselingSessionServiceImpl implements CounselingSessionService {
     public void deleteSession(Long id) {
         CounselingSession session = sessionRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("CounselingSession", "id", id));
+        verifySessionOwnership(session);
         sessionRepository.delete(session);
         sessionRepository.flush();
+    }
+
+    private Student resolveUniqueStudentByName(String nameStr) {
+        String norm = nameStr.trim().toLowerCase(Locale.ROOT);
+        List<Student> matches = studentRepository.findAll().stream()
+                .filter(s -> s.getFullName() != null && s.getFullName().trim().toLowerCase(Locale.ROOT).equals(norm))
+                .toList();
+        if (matches.size() > 1) {
+            throw new DuplicateResourceException("Ambiguous student name: multiple students match.");
+        }
+        return matches.isEmpty() ? null : matches.get(0);
+    }
+
+    private void verifySessionOwnership(CounselingSession session) {
+        if (accessService.isAdmin()) {
+            return;
+        }
+        if (accessService.isCounselor()) {
+            Counselor counselor = accessService.findCurrentCounselor()
+                    .orElseThrow(() -> new AccessDeniedException("Access denied"));
+            if (session.getCounselor() != null && counselor.getId().equals(session.getCounselor().getId())) {
+                return;
+            }
+        }
+        throw new AccessDeniedException("Access denied");
     }
 }

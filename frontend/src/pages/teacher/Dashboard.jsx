@@ -118,7 +118,7 @@ const Dashboard = () => {
           avgAtt = Math.round(sumAtt / totalCount);
         }
 
-        const notifs = await edupathApi.getAllNotifications().catch(() => []);
+        const notifs = await edupathApi.getMyNotifications().catch(() => []);
         const notifList = Array.isArray(notifs) && notifs.length > 0
           ? notifs.slice(0, 4).map((n, idx) => ({
               id: n.id || idx,

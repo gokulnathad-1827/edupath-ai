@@ -3,8 +3,10 @@ package com.edupath.edupathservice.service.impl;
 import com.edupath.edupathservice.dto.StudentAcademicProfileDTO;
 import com.edupath.edupathservice.entity.Student;
 import com.edupath.edupathservice.entity.StudentAcademicProfile;
+import com.edupath.edupathservice.exception.ResourceNotFoundException;
 import com.edupath.edupathservice.repository.StudentAcademicProfileRepository;
 import com.edupath.edupathservice.repository.StudentRepository;
+import com.edupath.edupathservice.security.CurrentUserAccessService;
 import com.edupath.edupathservice.service.StudentAcademicProfileService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -18,15 +20,18 @@ public class StudentAcademicProfileServiceImpl
 
     private final StudentAcademicProfileRepository profileRepository;
     private final StudentRepository studentRepository;
+    private final CurrentUserAccessService accessService;
 
     @Override
     @Transactional(readOnly = true)
     public StudentAcademicProfileDTO getProfile(Long studentId) {
+        Student student = studentRepository.findById(studentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Student", "id", studentId));
+        accessService.requireStudentReadAccess(student);
+
         StudentAcademicProfile profile = profileRepository
                 .findByStudentId(studentId)
-                .orElseThrow(() -> new RuntimeException(
-                        "Academic profile not found for student ID: " + studentId
-                ));
+                .orElseThrow(() -> new ResourceNotFoundException("StudentAcademicProfile", "studentId", studentId));
 
         return toDTO(profile);
     }
@@ -37,9 +42,8 @@ public class StudentAcademicProfileServiceImpl
             StudentAcademicProfileDTO dto
     ) {
         Student student = studentRepository.findById(studentId)
-                .orElseThrow(() -> new RuntimeException(
-                        "Student not found with ID: " + studentId
-                ));
+                .orElseThrow(() -> new ResourceNotFoundException("Student", "id", studentId));
+        accessService.requireStudentStaffWriteAccess(student);
 
         StudentAcademicProfile profile = profileRepository
                 .findByStudentId(studentId)

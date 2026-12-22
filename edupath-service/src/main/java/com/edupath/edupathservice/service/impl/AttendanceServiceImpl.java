@@ -3,16 +3,24 @@ package com.edupath.edupathservice.service.impl;
 import com.edupath.edupathservice.dto.AttendanceDTO;
 import com.edupath.edupathservice.entity.Attendance;
 import com.edupath.edupathservice.entity.Student;
+import com.edupath.edupathservice.entity.Teacher;
+import com.edupath.edupathservice.exception.DuplicateResourceException;
+import com.edupath.edupathservice.exception.ResourceNotFoundException;
 import com.edupath.edupathservice.repository.AttendanceRepository;
 import com.edupath.edupathservice.repository.StudentRepository;
+import com.edupath.edupathservice.security.CurrentUserAccessService;
 import com.edupath.edupathservice.service.AttendanceService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -22,22 +30,7 @@ public class AttendanceServiceImpl implements AttendanceService {
 
     private final AttendanceRepository attendanceRepository;
     private final StudentRepository studentRepository;
-
-    private Student getOrCreateDefaultStudent() {
-        Student student = studentRepository.findAll().stream().findFirst().orElse(null);
-        if (student == null) {
-            student = Student.builder()
-                    .studentId("STU-1001")
-                    .admissionNumber("ADM-1001")
-                    .fullName("Rahul Kumar")
-                    .className("10")
-                    .section("A")
-                    .status("ACTIVE")
-                    .build();
-            student = studentRepository.save(student);
-        }
-        return student;
-    }
+    private final CurrentUserAccessService accessService;
 
     private AttendanceDTO toDTO(Attendance entity) {
         if (entity == null) return null;
@@ -53,53 +46,58 @@ public class AttendanceServiceImpl implements AttendanceService {
     }
 
     @Override
-    @Transactional
+    @Transactional(readOnly = true)
     public List<AttendanceDTO> getAllAttendance() {
         List<Attendance> list = attendanceRepository.findAllByOrderByIdDesc();
-        if (list.isEmpty()) {
-            Student student = getOrCreateDefaultStudent();
-            LocalDate yesterday = LocalDate.now().minusDays(1);
-            LocalDateTime yesterdayDt = LocalDateTime.now().minusDays(1);
-            
-            Attendance a1 = Attendance.builder()
-                    .studentName(student.getFullName())
-                    .studentId(student.getId())
-                    .status("Present")
-                    .date(yesterday)
-                    .attendanceDate(yesterday)
-                    .createdAt(yesterdayDt)
-                    .build();
-
-            Attendance a2 = Attendance.builder()
-                    .studentName(student.getFullName())
-                    .studentId(student.getId())
-                    .status("Absent")
-                    .date(yesterday)
-                    .attendanceDate(yesterday)
-                    .createdAt(yesterdayDt)
-                    .build();
-
-            Attendance a3 = Attendance.builder()
-                    .studentName(student.getFullName())
-                    .studentId(student.getId())
-                    .status("Present")
-                    .date(yesterday)
-                    .attendanceDate(yesterday)
-                    .createdAt(yesterdayDt)
-                    .build();
-
-            attendanceRepository.saveAll(List.of(a1, a2, a3));
-            list = attendanceRepository.findAllByOrderByIdDesc();
+        if (accessService.isAdmin()) {
+            return list.stream().map(this::toDTO).collect(Collectors.toList());
         }
+        if (accessService.isTeacher()) {
+            Teacher teacher = accessService.findCurrentTeacher()
+                    .orElseThrow(() -> new AccessDeniedException("Access denied"));
+            List<Student> allStudents = studentRepository.findAll();
+            Map<String, Long> nameCounts = allStudents.stream()
+                    .map(Student::getFullName)
+                    .filter(n -> n != null && !n.isBlank())
+                    .collect(Collectors.groupingBy(n -> n.trim().toLowerCase(Locale.ROOT), Collectors.counting()));
 
-        return list.stream().map(this::toDTO).collect(Collectors.toList());
+            List<Student> assigned = studentRepository.findByClassTeacher(teacher);
+            Set<Long> assignedIds = assigned.stream().map(Student::getId).collect(Collectors.toSet());
+            Set<String> uniqueAssignedNames = assigned.stream()
+                    .map(Student::getFullName)
+                    .filter(n -> n != null && !n.isBlank())
+                    .map(n -> n.trim().toLowerCase(Locale.ROOT))
+                    .filter(n -> nameCounts.getOrDefault(n, 0L) == 1L)
+                    .collect(Collectors.toSet());
+
+            return list.stream()
+                    .filter(a -> {
+                        if (a.getStudentId() != null) {
+                            return assignedIds.contains(a.getStudentId());
+                        }
+                        if (a.getStudentName() != null) {
+                            String normName = a.getStudentName().trim().toLowerCase(Locale.ROOT);
+                            if (uniqueAssignedNames.contains(normName)) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    })
+                    .map(this::toDTO)
+                    .collect(Collectors.toList());
+        }
+        throw new AccessDeniedException("Access denied");
     }
 
     @Override
     public AttendanceDTO markAttendance(AttendanceDTO dto) {
         String nameStr = dto.getStudentName() != null && !dto.getStudentName().trim().isEmpty()
                 ? dto.getStudentName().trim()
-                : (dto.getName() != null && !dto.getName().trim().isEmpty() ? dto.getName().trim() : "Student");
+                : (dto.getName() != null && !dto.getName().trim().isEmpty() ? dto.getName().trim() : null);
+
+        if (nameStr == null) {
+            throw new IllegalArgumentException("Student name is required.");
+        }
 
         String statusStr = dto.getStatus() != null && !dto.getStatus().trim().isEmpty()
                 ? dto.getStatus().trim()
@@ -107,11 +105,31 @@ public class AttendanceServiceImpl implements AttendanceService {
 
         LocalDate dateVal = dto.getDate() != null ? dto.getDate() : LocalDate.now();
 
-        Student student = getOrCreateDefaultStudent();
+        Student target = resolveUniqueStudentByName(nameStr);
+        Long resolvedStudentId = null;
+        String resolvedStudentName = nameStr;
+        Long resolvedTeacherId = null;
+
+        if (target != null) {
+            if (!accessService.isAdmin()) {
+                accessService.requireStudentStaffWriteAccess(target);
+            }
+            resolvedStudentId = target.getId();
+            resolvedStudentName = target.getFullName();
+        } else if (!accessService.isAdmin()) {
+            throw new IllegalArgumentException("Matching student record not found.");
+        }
+
+        if (accessService.isTeacher()) {
+            resolvedTeacherId = accessService.findCurrentTeacher()
+                    .map(Teacher::getId)
+                    .orElseThrow(() -> new AccessDeniedException("Access denied"));
+        }
 
         Attendance attendance = Attendance.builder()
-                .studentName(nameStr)
-                .studentId(student.getId())
+                .studentName(resolvedStudentName)
+                .studentId(resolvedStudentId)
+                .teacherId(resolvedTeacherId)
                 .status(statusStr)
                 .date(dateVal)
                 .attendanceDate(dateVal)
@@ -125,12 +143,30 @@ public class AttendanceServiceImpl implements AttendanceService {
     @Override
     public AttendanceDTO updateAttendance(Long id, AttendanceDTO dto) {
         Attendance attendance = attendanceRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Attendance record not found with id: " + id));
+                .orElseThrow(() -> new ResourceNotFoundException("Attendance", "id", id));
 
-        if (dto.getStudentName() != null && !dto.getStudentName().trim().isEmpty()) {
-            attendance.setStudentName(dto.getStudentName().trim());
-        } else if (dto.getName() != null && !dto.getName().trim().isEmpty()) {
-            attendance.setStudentName(dto.getName().trim());
+        verifyAttendanceOwnership(attendance);
+
+        String requestedName = dto.getStudentName() != null && !dto.getStudentName().trim().isEmpty()
+                ? dto.getStudentName().trim()
+                : (dto.getName() != null && !dto.getName().trim().isEmpty() ? dto.getName().trim() : null);
+
+        if (requestedName != null) {
+            String existingName = attendance.getStudentName() == null ? "" : attendance.getStudentName().trim();
+            if (!requestedName.equalsIgnoreCase(existingName)) {
+                Student target = resolveUniqueStudentByName(requestedName);
+                if (target == null) {
+                    throw new IllegalArgumentException("Matching student record not found.");
+                }
+                if (!accessService.isAdmin()) {
+                    accessService.requireStudentStaffWriteAccess(target);
+                    if (attendance.getStudentId() != null && !attendance.getStudentId().equals(target.getId())) {
+                        throw new AccessDeniedException("Access denied");
+                    }
+                }
+                attendance.setStudentName(target.getFullName());
+                attendance.setStudentId(target.getId());
+            }
         }
 
         if (dto.getStatus() != null && !dto.getStatus().trim().isEmpty()) {
@@ -146,11 +182,42 @@ public class AttendanceServiceImpl implements AttendanceService {
         return toDTO(updated);
     }
 
+    private Student resolveUniqueStudentByName(String nameStr) {
+        String norm = nameStr.trim().toLowerCase(Locale.ROOT);
+        List<Student> matchingStudents = studentRepository.findAll().stream()
+                .filter(s -> s.getFullName() != null && s.getFullName().trim().toLowerCase(Locale.ROOT).equals(norm))
+                .toList();
+        if (matchingStudents.size() > 1) {
+            throw new DuplicateResourceException("Ambiguous student name: multiple students match.");
+        }
+        return matchingStudents.isEmpty() ? null : matchingStudents.get(0);
+    }
+
     @Override
     public void deleteAttendance(Long id) {
-        if (!attendanceRepository.existsById(id)) {
-            throw new RuntimeException("Attendance record not found with id: " + id);
+        Attendance attendance = attendanceRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Attendance", "id", id));
+        verifyAttendanceOwnership(attendance);
+        attendanceRepository.delete(attendance);
+    }
+
+    private void verifyAttendanceOwnership(Attendance attendance) {
+        if (accessService.isAdmin()) {
+            return;
         }
-        attendanceRepository.deleteById(id);
+        if (accessService.isTeacher()) {
+            Teacher teacher = accessService.findCurrentTeacher()
+                    .orElseThrow(() -> new AccessDeniedException("Access denied"));
+            if (teacher.getId().equals(attendance.getTeacherId())) {
+                return;
+            }
+            if (attendance.getStudentId() != null) {
+                Student s = studentRepository.findById(attendance.getStudentId()).orElse(null);
+                if (s != null && s.getClassTeacher() != null && teacher.getId().equals(s.getClassTeacher().getId())) {
+                    return;
+                }
+            }
+        }
+        throw new AccessDeniedException("Access denied");
     }
 }

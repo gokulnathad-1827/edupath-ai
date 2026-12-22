@@ -73,13 +73,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     );
                     authToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                     SecurityContextHolder.getContext().setAuthentication(authToken);
+                } else {
+                    SecurityContextHolder.clearContext();
                 }
             }
         } catch (ExpiredJwtException e) {
-            logger.warn("JWT token expired for request [{}]: {}", request.getRequestURI(), e.getMessage());
+            logger.warn("Expired JWT token rejected for request [{}]", request.getRequestURI());
             SecurityContextHolder.clearContext();
         } catch (JwtException | IllegalArgumentException e) {
-            logger.warn("Invalid JWT token for request [{}]: {}", request.getRequestURI(), e.getMessage());
+            logger.warn("Invalid JWT token rejected for request [{}] ({})", request.getRequestURI(), e.getClass().getSimpleName());
             SecurityContextHolder.clearContext();
         }
 

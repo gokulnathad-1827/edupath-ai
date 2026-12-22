@@ -3,6 +3,7 @@ package com.edupath.authservice.service;
 import com.edupath.authservice.dto.ForgotPasswordRequest;
 import com.edupath.authservice.dto.LoginRequest;
 import com.edupath.authservice.dto.LoginResponse;
+import com.edupath.authservice.dto.RefreshTokenResponse;
 import com.edupath.authservice.dto.RegisterRequest;
 import com.edupath.authservice.dto.ResetPasswordRequest;
 import com.edupath.authservice.dto.UserResponse;
@@ -15,7 +16,7 @@ public interface AuthService {
 
     UserResponse register(RegisterRequest request);
 
-    String refreshToken(String token);
+    RefreshTokenResponse refreshToken(String refreshToken);
 
     void changePassword(String oldPassword, String newPassword);
 

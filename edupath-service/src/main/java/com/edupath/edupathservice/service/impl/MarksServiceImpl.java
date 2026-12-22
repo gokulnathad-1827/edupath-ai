@@ -2,15 +2,25 @@ package com.edupath.edupathservice.service.impl;
 
 import com.edupath.edupathservice.dto.MarksDTO;
 import com.edupath.edupathservice.entity.Marks;
+import com.edupath.edupathservice.entity.Student;
+import com.edupath.edupathservice.entity.Teacher;
+import com.edupath.edupathservice.exception.DuplicateResourceException;
+import com.edupath.edupathservice.exception.ResourceNotFoundException;
 import com.edupath.edupathservice.repository.MarksRepository;
+import com.edupath.edupathservice.repository.StudentRepository;
+import com.edupath.edupathservice.security.CurrentUserAccessService;
 import com.edupath.edupathservice.service.MarksService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -19,6 +29,8 @@ import java.util.stream.Collectors;
 public class MarksServiceImpl implements MarksService {
 
     private final MarksRepository marksRepository;
+    private final StudentRepository studentRepository;
+    private final CurrentUserAccessService accessService;
 
     private MarksDTO toDTO(Marks entity) {
         if (entity == null) return null;
@@ -34,49 +46,51 @@ public class MarksServiceImpl implements MarksService {
     }
 
     @Override
-    @Transactional
+    @Transactional(readOnly = true)
     public List<MarksDTO> getAllMarks() {
         List<Marks> list = marksRepository.findAllByOrderByIdDesc();
-        if (list.isEmpty()) {
-            LocalDate dateVal = LocalDate.now().minusDays(1);
-            LocalDateTime dtVal = LocalDateTime.now().minusDays(1);
-
-            Marks m1 = Marks.builder()
-                    .studentName("Arjun Sharma")
-                    .subject("Mathematics")
-                    .marks("85")
-                    .date(dateVal)
-                    .createdAt(dtVal)
-                    .build();
-
-            Marks m2 = Marks.builder()
-                    .studentName("Rahul Kumar")
-                    .subject("Science")
-                    .marks("58")
-                    .date(dateVal)
-                    .createdAt(dtVal)
-                    .build();
-
-            Marks m3 = Marks.builder()
-                    .studentName("Priya Sharma")
-                    .subject("English")
-                    .marks("67")
-                    .date(dateVal)
-                    .createdAt(dtVal)
-                    .build();
-
-            marksRepository.saveAll(List.of(m1, m2, m3));
-            list = marksRepository.findAllByOrderByIdDesc();
+        if (accessService.isAdmin()) {
+            return list.stream().map(this::toDTO).collect(Collectors.toList());
         }
-
-        return list.stream().map(this::toDTO).collect(Collectors.toList());
+        if (accessService.isTeacher()) {
+            Teacher teacher = accessService.findCurrentTeacher()
+                    .orElseThrow(() -> new AccessDeniedException("Access denied"));
+            Map<String, Long> nameCounts = studentRepository.findAll().stream()
+                    .map(Student::getFullName)
+                    .filter(n -> n != null && !n.isBlank())
+                    .collect(Collectors.groupingBy(n -> n.trim().toLowerCase(Locale.ROOT), Collectors.counting()));
+            Set<String> uniqueAssignedNames = studentRepository.findByClassTeacher(teacher).stream()
+                    .map(Student::getFullName)
+                    .filter(n -> n != null && !n.isBlank())
+                    .map(n -> n.trim().toLowerCase(Locale.ROOT))
+                    .filter(n -> nameCounts.getOrDefault(n, 0L) == 1L)
+                    .collect(Collectors.toSet());
+            return list.stream()
+                    .filter(m -> m.getStudentName() != null && uniqueAssignedNames.contains(m.getStudentName().trim().toLowerCase(Locale.ROOT)))
+                    .map(this::toDTO)
+                    .collect(Collectors.toList());
+        }
+        throw new AccessDeniedException("Access denied");
     }
 
     @Override
     public MarksDTO addMarks(MarksDTO dto) {
         String nameStr = dto.getStudentName() != null && !dto.getStudentName().trim().isEmpty()
                 ? dto.getStudentName().trim()
-                : (dto.getName() != null && !dto.getName().trim().isEmpty() ? dto.getName().trim() : "Student");
+                : (dto.getName() != null && !dto.getName().trim().isEmpty() ? dto.getName().trim() : null);
+
+        if (nameStr == null) {
+            throw new IllegalArgumentException("Student name is required.");
+        }
+
+        Student target = resolveUniqueStudentByName(nameStr);
+        if (!accessService.isAdmin()) {
+            if (target == null) {
+                throw new IllegalArgumentException("Matching student record not found.");
+            }
+            accessService.requireStudentStaffWriteAccess(target);
+        }
+        String resolvedName = target != null ? target.getFullName() : nameStr;
 
         String subjectStr = dto.getSubject() != null && !dto.getSubject().trim().isEmpty()
                 ? dto.getSubject().trim()
@@ -89,7 +103,7 @@ public class MarksServiceImpl implements MarksService {
         LocalDate dateVal = dto.getDate() != null ? dto.getDate() : LocalDate.now();
 
         Marks marks = Marks.builder()
-                .studentName(nameStr)
+                .studentName(resolvedName)
                 .subject(subjectStr)
                 .marks(marksStr)
                 .date(dateVal)
@@ -103,12 +117,28 @@ public class MarksServiceImpl implements MarksService {
     @Override
     public MarksDTO updateMarks(Long id, MarksDTO dto) {
         Marks marks = marksRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Marks record not found with id: " + id));
+                .orElseThrow(() -> new ResourceNotFoundException("Marks", "id", id));
 
-        if (dto.getStudentName() != null && !dto.getStudentName().trim().isEmpty()) {
-            marks.setStudentName(dto.getStudentName().trim());
-        } else if (dto.getName() != null && !dto.getName().trim().isEmpty()) {
-            marks.setStudentName(dto.getName().trim());
+        if (!accessService.isAdmin()) {
+            verifyTeacherOwnsStudentName(marks.getStudentName());
+        }
+
+        String requestedName = dto.getStudentName() != null && !dto.getStudentName().trim().isEmpty()
+                ? dto.getStudentName().trim()
+                : (dto.getName() != null && !dto.getName().trim().isEmpty() ? dto.getName().trim() : null);
+
+        if (requestedName != null) {
+            String existingName = marks.getStudentName() == null ? "" : marks.getStudentName().trim();
+            if (!requestedName.equalsIgnoreCase(existingName)) {
+                Student target = resolveUniqueStudentByName(requestedName);
+                if (target == null) {
+                    throw new IllegalArgumentException("Matching student record not found.");
+                }
+                if (!accessService.isAdmin()) {
+                    throw new AccessDeniedException("Access denied");
+                }
+                marks.setStudentName(target.getFullName());
+            }
         }
 
         if (dto.getSubject() != null && !dto.getSubject().trim().isEmpty()) {
@@ -129,9 +159,36 @@ public class MarksServiceImpl implements MarksService {
 
     @Override
     public void deleteMarks(Long id) {
-        if (!marksRepository.existsById(id)) {
-            throw new RuntimeException("Marks record not found with id: " + id);
+        Marks marks = marksRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Marks", "id", id));
+        if (!accessService.isAdmin()) {
+            verifyTeacherOwnsStudentName(marks.getStudentName());
         }
-        marksRepository.deleteById(id);
+        marksRepository.delete(marks);
+    }
+
+    private Student resolveUniqueStudentByName(String studentName) {
+        if (studentName == null || studentName.isBlank()) {
+            return null;
+        }
+        String norm = studentName.trim().toLowerCase(Locale.ROOT);
+        List<Student> matches = studentRepository.findAll().stream()
+                .filter(s -> s.getFullName() != null && s.getFullName().trim().toLowerCase(Locale.ROOT).equals(norm))
+                .toList();
+        if (matches.size() > 1) {
+            throw new DuplicateResourceException("Ambiguous student name: multiple students match.");
+        }
+        return matches.isEmpty() ? null : matches.get(0);
+    }
+
+    private void verifyTeacherOwnsStudentName(String studentName) {
+        if (!accessService.isTeacher() || studentName == null || studentName.isBlank()) {
+            throw new AccessDeniedException("Access denied");
+        }
+        Student target = resolveUniqueStudentByName(studentName);
+        if (target == null) {
+            throw new AccessDeniedException("Access denied");
+        }
+        accessService.requireStudentStaffWriteAccess(target);
     }
 }

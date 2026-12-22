@@ -15,8 +15,10 @@ import com.edupath.edupathservice.repository.AttendanceRepository;
 import com.edupath.edupathservice.repository.StudentRepository;
 import com.edupath.edupathservice.repository.TeacherRepository;
 import com.edupath.edupathservice.repository.UserRepository;
+import com.edupath.edupathservice.security.CurrentUserAccessService;
 import com.edupath.edupathservice.service.TeacherService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -47,6 +49,18 @@ public class TeacherServiceImpl implements TeacherService {
 
     @Autowired
     private StudentMapper studentMapper;
+
+    @Autowired
+    private CurrentUserAccessService accessService;
+
+    private static boolean stringsDiffer(String requested, String existing) {
+        if (requested == null) {
+            return false;
+        }
+        String reqTrim = requested.trim();
+        String exTrim = existing == null ? "" : existing.trim();
+        return !reqTrim.equalsIgnoreCase(exTrim);
+    }
 
 
     private TeacherDTO toDTO(Teacher teacher) {
@@ -105,29 +119,9 @@ public class TeacherServiceImpl implements TeacherService {
         if (user == null && teacherDTO.getEmail() != null && !teacherDTO.getEmail().trim().isEmpty()) {
             user = userRepository.findByEmail(teacherDTO.getEmail().trim()).orElse(null);
         }
-        if (user == null) {
-            com.edupath.edupathservice.entity.Role teacherRole = userRepository.findAll().stream()
-                    .map(User::getRole)
-                    .filter(r -> r != null && "TEACHER".equalsIgnoreCase(r.getName()))
-                    .findFirst()
-                    .orElseGet(() -> userRepository.findAll().stream().map(User::getRole).findFirst().orElse(null));
-
-            String email = (teacherDTO.getEmail() != null && !teacherDTO.getEmail().trim().isEmpty())
-                    ? teacherDTO.getEmail().trim()
-                    : "teacher_" + System.currentTimeMillis() + "@edupath.com";
-
-            User newUser = User.builder()
-                    .fullName(teacher.getFullName() != null && !teacher.getFullName().trim().isEmpty() ? teacher.getFullName().trim() : "New Teacher")
-                    .email(email)
-                    .password("$2a$10$e7xX3v2Q9O0nZ4V8M6uW2u.8t7t6r5e4w3q2a1s")
-                    .phoneNumber(teacher.getPhoneNumber())
-                    .role(teacherRole)
-                    .enabled(true)
-                    .createdAt(java.time.LocalDateTime.now())
-                    .build();
-            user = userRepository.save(newUser);
+        if (user != null) {
+            teacher.setUser(user);
         }
-        teacher.setUser(user);
 
         Teacher saved = teacherRepository.save(teacher);
         return toDTO(saved);
@@ -138,9 +132,17 @@ public class TeacherServiceImpl implements TeacherService {
         Teacher teacher = teacherRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Teacher", "id", id));
 
+        accessService.requireTeacherAccess(teacher);
+        boolean admin = accessService.isAdmin();
+
+        if (!admin && (stringsDiffer(dto.getStatus(), teacher.getStatus())
+                || stringsDiffer(dto.getEmail(), teacher.getEmail()))) {
+            throw new AccessDeniedException("Access denied");
+        }
+
         String name = dto.getFullName() != null ? dto.getFullName() : dto.getName();
         if (name != null) teacher.setFullName(name.trim());
-        if (dto.getEmail() != null) teacher.setEmail(dto.getEmail().trim());
+        if (admin && dto.getEmail() != null) teacher.setEmail(dto.getEmail().trim());
         if (dto.getPhoneNumber() != null) teacher.setPhoneNumber(dto.getPhoneNumber().trim());
         if (dto.getAddress() != null) teacher.setAddress(dto.getAddress().trim());
         if (dto.getSubject() != null) {
@@ -148,12 +150,12 @@ public class TeacherServiceImpl implements TeacherService {
             teacher.setSpecialization(dto.getSubject().trim());
             teacher.setDepartment(dto.getSubject().trim());
         }
-        if (dto.getStatus() != null) teacher.setStatus(dto.getStatus().trim());
+        if (admin && dto.getStatus() != null) teacher.setStatus(dto.getStatus().trim());
         if (dto.getQualification() != null) teacher.setQualification(dto.getQualification().trim());
         if (dto.getExperience() != null) teacher.setExperience(dto.getExperience());
 
-        // Link User if not linked yet
-        if (teacher.getUser() == null) {
+        // Only admins may alter user linkage
+        if (admin && teacher.getUser() == null) {
             Long numericUserId = dto.getNumericUserId();
             User user = null;
             if (numericUserId != null) {
@@ -172,7 +174,7 @@ public class TeacherServiceImpl implements TeacherService {
             if (teacher.getUser() != null) {
                 User user = teacher.getUser();
                 if (teacher.getFullName() != null) user.setFullName(teacher.getFullName());
-                if (teacher.getEmail() != null) user.setEmail(teacher.getEmail());
+                if (admin && teacher.getEmail() != null) user.setEmail(teacher.getEmail());
                 if (teacher.getPhoneNumber() != null) user.setPhoneNumber(teacher.getPhoneNumber());
                 userRepository.save(user);
             }
@@ -186,40 +188,37 @@ public class TeacherServiceImpl implements TeacherService {
     public TeacherDTO getTeacherById(Long id) {
         Teacher teacher = teacherRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Teacher", "id", id));
+        accessService.requireTeacherAccess(teacher);
         return toDTO(teacher);
     }
 
     @Override
+    @Transactional(readOnly = true)
     public TeacherDTO findTeacherByIdentifier(String identifier) {
         if (identifier == null || identifier.trim().isEmpty()) {
             throw new ResourceNotFoundException("Teacher", "identifier", identifier);
         }
         String cleanId = identifier.trim();
 
-        // 1. Try email or employeeId first
-        Optional<Teacher> byEmail = teacherRepository.findByEmail(cleanId);
-        if (byEmail.isPresent()) return toDTO(byEmail.get());
+        Teacher resolved = teacherRepository.findByEmail(cleanId)
+                .or(() -> teacherRepository.findByEmployeeId(cleanId))
+                .orElse(null);
 
-        Optional<Teacher> byEmpId = teacherRepository.findByEmployeeId(cleanId);
-        if (byEmpId.isPresent()) return toDTO(byEmpId.get());
-
-        // 2. Try by userId or numeric entity ID
-        try {
-            Long numericId = Long.parseLong(cleanId);
-            Optional<Teacher> byUserId = teacherRepository.findByUserId(numericId);
-            if (byUserId.isPresent()) return toDTO(byUserId.get());
-
-            Optional<Teacher> byId = teacherRepository.findById(numericId);
-            if (byId.isPresent()) return toDTO(byId.get());
-        } catch (NumberFormatException ignored) {}
-
-        // 3. Check by email if cleanId is an email
-        if (cleanId.contains("@")) {
-            Optional<Teacher> fallbackByEmail = teacherRepository.findByEmail(cleanId.trim());
-            if (fallbackByEmail.isPresent()) return toDTO(fallbackByEmail.get());
+        if (resolved == null) {
+            try {
+                Long numericId = Long.parseLong(cleanId);
+                resolved = teacherRepository.findByUserId(numericId)
+                        .or(() -> teacherRepository.findById(numericId))
+                        .orElse(null);
+            } catch (NumberFormatException ignored) {}
         }
 
-        throw new ResourceNotFoundException("Teacher", "identifier", identifier);
+        if (resolved == null) {
+            throw new ResourceNotFoundException("Teacher", "identifier", identifier);
+        }
+
+        accessService.requireTeacherAccess(resolved);
+        return toDTO(resolved);
     }
 
     @Override
@@ -260,6 +259,7 @@ public class TeacherServiceImpl implements TeacherService {
     public List<StudentDTO> getAssignedStudentsForTeacher(Long teacherId) {
         Teacher teacher = teacherRepository.findById(teacherId)
                 .orElseThrow(() -> new ResourceNotFoundException("Teacher", "id", teacherId));
+        accessService.requireTeacherAccess(teacher);
 
         List<Student> students = studentRepository.findByClassTeacher(teacher);
         return studentMapper.toDTOList(students);
@@ -270,6 +270,7 @@ public class TeacherServiceImpl implements TeacherService {
     public TeacherReportDTO getTeacherReport(Long teacherId) {
         Teacher teacher = teacherRepository.findById(teacherId)
                 .orElseThrow(() -> new ResourceNotFoundException("Teacher", "id", teacherId));
+        accessService.requireTeacherAccess(teacher);
 
         List<Student> assignedStudents = studentRepository.findByClassTeacher(teacher);
         if (assignedStudents == null || assignedStudents.isEmpty()) {

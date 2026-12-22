@@ -19,31 +19,31 @@ public class CounselingSessionController {
     private final CounselingSessionService sessionService;
 
     @PostMapping
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'COUNSELOR')")
     public ResponseEntity<CounselingSessionDTO> createSession(@RequestBody CounselingSessionDTO dto) {
         return new ResponseEntity<>(sessionService.createSession(dto), HttpStatus.CREATED);
     }
 
     @GetMapping
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'COUNSELOR')")
     public ResponseEntity<List<CounselingSessionDTO>> getAllSessions() {
         return ResponseEntity.ok(sessionService.getAllSessions());
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'COUNSELOR')")
     public ResponseEntity<CounselingSessionDTO> getSessionById(@PathVariable Long id) {
         return ResponseEntity.ok(sessionService.getSessionById(id));
     }
 
     @PutMapping("/{id}")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'COUNSELOR')")
     public ResponseEntity<CounselingSessionDTO> updateSession(@PathVariable Long id, @RequestBody CounselingSessionDTO dto) {
         return ResponseEntity.ok(sessionService.updateSession(id, dto));
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'COUNSELOR')")
     public ResponseEntity<Map<String, String>> deleteSession(@PathVariable Long id) {
         sessionService.deleteSession(id);
         return ResponseEntity.ok(Map.of("message", "Counseling session deleted successfully"));

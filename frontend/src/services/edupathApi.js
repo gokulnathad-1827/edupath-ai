@@ -1,4 +1,4 @@
-import { edupathApiClient, aiApiClient } from '../config/apiConfig';
+import { edupathApiClient } from '../config/apiConfig';
 
 let adminDropoutRiskInFlight = null;
 
@@ -108,7 +108,7 @@ export const edupathApi = {
   },
 
   getDropoutExplanation: async (payload) => {
-    const res = await aiApiClient.post('/api/ai/dropout-explanation', payload, {
+    const res = await edupathApiClient.post('/api/ai/dropout-explanation', payload, {
       timeout: 300000,
     });
     return res.data;
@@ -330,6 +330,11 @@ export const edupathApi = {
   // Notification endpoints
   getAllNotifications: async () => {
     const res = await edupathApiClient.get('/api/notifications');
+    return res.data;
+  },
+
+  getMyNotifications: async () => {
+    const res = await edupathApiClient.get('/api/notifications/me');
     return res.data;
   },
 

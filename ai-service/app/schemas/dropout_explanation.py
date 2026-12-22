@@ -11,8 +11,8 @@ class RoleRecommendations(BaseModel):
 
 
 class DropoutExplanationRequest(BaseModel):
-    dropout_risk: str = Field(..., description="Dropout risk predicted by Random Forest (e.g. High, Medium, Low)")
-    confidence: float = Field(..., description="Confidence percentage predicted by Random Forest")
+    dropout_risk: str = Field(..., min_length=1, max_length=50, description="Dropout risk predicted by Random Forest (e.g. High, Medium, Low)")
+    confidence: float = Field(..., ge=0.0, le=100.0, description="Confidence percentage predicted by Random Forest")
     student: DropoutRiskRequest = Field(..., description="Student performance and demographic features")
 
 

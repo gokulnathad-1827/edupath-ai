@@ -97,4 +97,32 @@ class JwtAuthenticationFilterTest {
         assertEquals(email, SecurityContextHolder.getContext().getAuthentication().getName());
         verify(filterChain, times(1)).doFilter(request, response);
     }
+
+    @Test
+    void doFilterInternal_withRefreshToken_leavesSecurityContextEmpty() throws ServletException, IOException {
+        com.edupath.authservice.config.JwtProperties props = new com.edupath.authservice.config.JwtProperties();
+        props.setSecret("test-only-auth-signing-key-at-least-32-bytes!");
+        props.setAccessTokenExpiration(3_600_000L);
+        props.setRefreshTokenExpiration(604_800_000L);
+        props.setIssuer("EduPath-Auth-Service");
+
+        JwtService realJwtService = new JwtService(props);
+        JwtAuthenticationFilter realFilter = new JwtAuthenticationFilter(realJwtService, userDetailsService);
+
+        String email = "student@example.test";
+        UserDetails userDetails = new User(
+                email,
+                "password",
+                java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_STUDENT"))
+        );
+        String refreshToken = realJwtService.generateRefreshToken(userDetails);
+
+        when(request.getHeader("Authorization")).thenReturn("Bearer " + refreshToken);
+        when(userDetailsService.loadUserByUsername(email)).thenReturn(userDetails);
+
+        realFilter.doFilterInternal(request, response, filterChain);
+
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+        verify(filterChain, times(1)).doFilter(request, response);
+    }
 }

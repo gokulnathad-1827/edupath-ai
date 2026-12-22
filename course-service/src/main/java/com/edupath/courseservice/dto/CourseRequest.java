@@ -1,12 +1,27 @@
 package com.edupath.courseservice.dto;
 
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+
 public class CourseRequest {
 
+    @NotBlank(message = "Course name is required")
+    @Size(max = 255, message = "Course name must not exceed 255 characters")
     private String name;
+
+    @Size(max = 255, message = "Description must not exceed 255 characters")
     private String description;
+
+    @Size(max = 255, message = "Category must not exceed 255 characters")
     private String category;
+
+    @Size(max = 255, message = "Duration must not exceed 255 characters")
     private String duration;
+
+    @Size(max = 255, message = "Level must not exceed 255 characters")
     private String level;
+
+    @Size(max = 255, message = "Provider must not exceed 255 characters")
     private String provider;
 
     public CourseRequest() {

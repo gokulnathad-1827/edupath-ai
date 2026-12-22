@@ -15,43 +15,43 @@ public class AdminDashboardController {
     private final AdminDashboardService adminDashboardService;
 
     @GetMapping("/student-growth")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<StudentGrowthDTO> getStudentGrowth() {
         return ResponseEntity.ok(adminDashboardService.getStudentGrowth());
     }
 
     @GetMapping("/grade-distribution")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<GradeDistributionDTO> getGradeDistribution() {
         return ResponseEntity.ok(adminDashboardService.getGradeDistribution());
     }
 
     @GetMapping("/performance")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<PerformanceAverageDTO> getPerformanceAverage() {
         return ResponseEntity.ok(adminDashboardService.getPerformanceAverage());
     }
 
     @GetMapping("/attendance-distribution")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<AttendanceDistributionDTO> getAttendanceDistribution() {
         return ResponseEntity.ok(adminDashboardService.getAttendanceDistribution());
     }
 
     @GetMapping("/classes")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<java.util.List<com.edupath.edupathservice.dto.AdminClassSummaryDTO>> getClassSummaries() {
         return ResponseEntity.ok(adminDashboardService.getClassSummaries());
     }
 
     @GetMapping("/reports/students")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<java.util.List<com.edupath.edupathservice.dto.AdminReportDTOs.StudentReportRowDTO>> getStudentReports() {
         return ResponseEntity.ok(adminDashboardService.getStudentReports());
     }
 
     @GetMapping("/reports/teachers")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<java.util.List<com.edupath.edupathservice.dto.AdminReportDTOs.TeacherReportRowDTO>> getTeacherReports() {
         return ResponseEntity.ok(adminDashboardService.getTeacherReports());
     }

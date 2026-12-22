@@ -621,19 +621,21 @@ class TestOllamaCareerRecommendation(unittest.TestCase):
         test_app.include_router(career_router)
         client = TestClient(test_app)
         req_body = make_sample_career_request().model_dump()
+        internal_headers = {"X-Internal-API-Key": "test-internal-service-key"}
 
-        with patch("app.routes.career.ai_service_instance.process_career_assessment", return_value=expected):
-            ok_res = client.post("/api/ai/career-recommendation", json=req_body)
-        self.assertEqual(ok_res.status_code, 200)
-        self.assertEqual(ok_res.json(), expected.model_dump())
+        with patch.dict(os.environ, {"AI_INTERNAL_API_KEY": "test-internal-service-key"}):
+            with patch("app.routes.career.ai_service_instance.process_career_assessment", return_value=expected):
+                ok_res = client.post("/api/ai/career-recommendation", json=req_body, headers=internal_headers)
+            self.assertEqual(ok_res.status_code, 200)
+            self.assertEqual(ok_res.json(), expected.model_dump())
 
-        with patch(
-            "app.routes.career.ai_service_instance.process_career_assessment",
-            side_effect=OllamaServiceError("Ollama service is unavailable."),
-        ):
-            fail_res = client.post("/api/ai/career-recommendation", json=req_body)
-        self.assertEqual(fail_res.status_code, 503)
-        self.assertEqual(fail_res.json()["detail"], "Ollama service is unavailable.")
+            with patch(
+                "app.routes.career.ai_service_instance.process_career_assessment",
+                side_effect=OllamaServiceError("Ollama service is unavailable."),
+            ):
+                fail_res = client.post("/api/ai/career-recommendation", json=req_body, headers=internal_headers)
+            self.assertEqual(fail_res.status_code, 503)
+            self.assertEqual(fail_res.json()["detail"], "AI service is temporarily unavailable.")
 
 
 if __name__ == "__main__":

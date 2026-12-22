@@ -6,6 +6,11 @@ export const notificationApi = {
     return res.data;
   },
 
+  getMyNotifications: async () => {
+    const res = await edupathApiClient.get('/api/notifications/me');
+    return res.data;
+  },
+
   getNotificationsForUser: async (userId, role) => {
     const url = userId ? `/api/notifications/user/${userId}${role ? `?role=${role}` : ''}` : '/api/notifications';
     const res = await edupathApiClient.get(url);

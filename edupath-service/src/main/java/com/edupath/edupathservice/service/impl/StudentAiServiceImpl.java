@@ -9,6 +9,8 @@ import com.edupath.edupathservice.entity.Marks;
 import com.edupath.edupathservice.entity.Student;
 import com.edupath.edupathservice.entity.StudentAcademicProfile;
 import com.edupath.edupathservice.entity.Teacher;
+import com.edupath.edupathservice.exception.AiServiceException;
+import com.edupath.edupathservice.exception.DuplicateResourceException;
 import com.edupath.edupathservice.exception.InsufficientDataException;
 import com.edupath.edupathservice.exception.ResourceNotFoundException;
 import com.edupath.edupathservice.repository.AttendanceRepository;
@@ -17,6 +19,7 @@ import com.edupath.edupathservice.repository.MarksRepository;
 import com.edupath.edupathservice.repository.StudentAcademicProfileRepository;
 import com.edupath.edupathservice.repository.StudentRepository;
 import com.edupath.edupathservice.repository.TeacherRepository;
+import com.edupath.edupathservice.security.CurrentUserAccessService;
 import com.edupath.edupathservice.service.ParentService;
 import com.edupath.edupathservice.service.StudentAiService;
 import lombok.RequiredArgsConstructor;
@@ -24,14 +27,17 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestTemplate;
 
+import java.net.SocketTimeoutException;
 import java.time.LocalDate;
 import java.time.Period;
 import java.util.List;
@@ -55,23 +61,38 @@ public class StudentAiServiceImpl implements StudentAiService {
     private final StudentAcademicProfileRepository studentAcademicProfileRepository;
     private final ParentService parentService;
     private final RestTemplate restTemplate;
+    private final CurrentUserAccessService accessService;
 
     @Value("${ai.service.url:http://localhost:8084/api/ai/dropout-risk}")
     private String aiServiceUrl;
 
+    @Value("${ai.service.internal-api-key:}")
+    private String aiServiceInternalApiKey;
+
     @Override
     public DropoutRiskResponseDTO predictStudentDropoutRisk(Long studentId) {
-        StudentAiFeatureDTO features = buildStudentAiFeatureDTO(studentId);
-
         Student student = studentRepository.findById(studentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Student", "id", studentId));
+        accessService.requireStudentReadAccess(student);
+
+        StudentAiFeatureDTO features = buildStudentAiFeatureDTOInternal(student);
+
+        String configuredKey = aiServiceInternalApiKey == null ? "" : aiServiceInternalApiKey.trim();
+        if (configuredKey.isEmpty()) {
+            log.error("Dropout-risk prediction aborted for studentId {}: internal API key is not configured.", studentId);
+            throw new AiServiceException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "AI service authentication is not configured."
+            );
+        }
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("X-Internal-API-Key", configuredKey);
         HttpEntity<StudentAiFeatureDTO> requestEntity = new HttpEntity<>(features, headers);
 
         try {
-            log.info("Sending 16-feature vector to AI service for studentId {}: {}", studentId, features);
+            log.info("Requesting dropout-risk prediction for studentId {}", studentId);
             ResponseEntity<Map> response = restTemplate.postForEntity(aiServiceUrl, requestEntity, Map.class);
 
             if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
@@ -88,19 +109,54 @@ public class StudentAiServiceImpl implements StudentAiService {
                         .featureSummary(features)
                         .build();
             } else {
-                throw new RuntimeException("AI service returned non-success status: " + response.getStatusCode());
+                log.warn("AI service returned unexpected status {} for studentId {}", response.getStatusCode().value(), studentId);
+                throw new AiServiceException(HttpStatus.SERVICE_UNAVAILABLE, "AI service is temporarily unavailable.");
             }
 
+        } catch (AiServiceException exc) {
+            throw exc;
         } catch (ResourceAccessException exc) {
-            log.error("AI Service connection/timeout error for student {}: {}", studentId, exc.getMessage());
-            throw new RuntimeException("AI service is temporarily unavailable (HTTP 503)", exc);
+            if (isTimeoutCause(exc)) {
+                log.warn("AI service dropout-risk request timed out for studentId {} ({})", studentId, exc.getClass().getSimpleName());
+                throw new AiServiceException(HttpStatus.GATEWAY_TIMEOUT, "AI service request timed out.");
+            }
+            log.error("AI service connection error for studentId {} ({})", studentId, exc.getClass().getSimpleName());
+            throw new AiServiceException(HttpStatus.SERVICE_UNAVAILABLE, "AI service is temporarily unavailable.");
         } catch (HttpStatusCodeException exc) {
-            log.error("AI Service HTTP error for student {}: {}", studentId, exc.getResponseBodyAsString());
-            throw new RuntimeException("AI service request failed with HTTP " + exc.getStatusCode().value(), exc);
+            int code = exc.getStatusCode().value();
+            if (code == 401 || code == 403) {
+                log.error("AI service rejected internal authentication for studentId {} (status={})", studentId, code);
+                throw new AiServiceException(HttpStatus.SERVICE_UNAVAILABLE, "AI service is temporarily unavailable.");
+            }
+            if (code == 400) {
+                log.warn("AI service rejected dropout-risk request for studentId {} (status=400)", studentId);
+                throw new AiServiceException(HttpStatus.BAD_REQUEST, "Invalid AI request.");
+            }
+            if (code == 413) {
+                log.warn("AI service rejected oversized dropout-risk request for studentId {} (status=413)", studentId);
+                throw new AiServiceException(HttpStatus.PAYLOAD_TOO_LARGE, "AI request payload is too large.");
+            }
+            if (code == 422) {
+                log.warn("AI service rejected dropout-risk validation for studentId {} (status=422)", studentId);
+                throw new AiServiceException(HttpStatus.UNPROCESSABLE_ENTITY, "AI request failed validation.");
+            }
+            log.error("AI service HTTP error for studentId {} (status={})", studentId, code);
+            throw new AiServiceException(HttpStatus.SERVICE_UNAVAILABLE, "AI service is temporarily unavailable.");
         } catch (Exception exc) {
-            log.error("Unexpected error during AI dropout risk prediction: {}", exc.getMessage(), exc);
-            throw new RuntimeException("AI service error: " + exc.getMessage(), exc);
+            log.error("Unexpected error during AI dropout-risk prediction for studentId {} ({})", studentId, exc.getClass().getSimpleName());
+            throw new AiServiceException(HttpStatus.SERVICE_UNAVAILABLE, "AI service is temporarily unavailable.");
         }
+    }
+
+    private boolean isTimeoutCause(Throwable ex) {
+        Throwable cur = ex;
+        while (cur != null) {
+            if (cur instanceof SocketTimeoutException) {
+                return true;
+            }
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     @Override
@@ -116,6 +172,7 @@ public class StudentAiServiceImpl implements StudentAiService {
     public List<DropoutRiskResponseDTO> predictTeacherStudentsDropoutRisk(Long teacherId) {
         Teacher teacher = teacherRepository.findById(teacherId)
                 .orElseThrow(() -> new ResourceNotFoundException("Teacher", "id", teacherId));
+        accessService.requireTeacherAccess(teacher);
 
         List<Student> assignedStudents = studentRepository.findByClassTeacher(teacher);
         if (assignedStudents.isEmpty()) {
@@ -131,6 +188,7 @@ public class StudentAiServiceImpl implements StudentAiService {
     public List<DropoutRiskResponseDTO> predictCounselorStudentsDropoutRisk(Long counselorId) {
         Counselor counselor = counselorRepository.findById(counselorId)
                 .orElseThrow(() -> new ResourceNotFoundException("Counselor", "id", counselorId));
+        accessService.requireCounselorAccess(counselor);
 
         List<Student> assignedStudents = studentRepository.findByCounselor(counselor);
         if (assignedStudents.isEmpty()) {
@@ -144,6 +202,7 @@ public class StudentAiServiceImpl implements StudentAiService {
 
     @Override
     public List<DropoutRiskResponseDTO> predictAdminAllStudentsDropoutRisk() {
+        accessService.requireAdmin();
         List<Student> allStudents = studentRepository.findAll();
         if (allStudents.isEmpty()) {
             return java.util.Collections.emptyList();
@@ -177,6 +236,12 @@ public class StudentAiServiceImpl implements StudentAiService {
     public StudentAiFeatureDTO buildStudentAiFeatureDTO(Long studentId) {
         Student student = studentRepository.findById(studentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Student", "id", studentId));
+        accessService.requireStudentReadAccess(student);
+        return buildStudentAiFeatureDTOInternal(student);
+    }
+
+    private StudentAiFeatureDTO buildStudentAiFeatureDTOInternal(Student student) {
+        Long studentId = student.getId();
 
         // 1. Age
         Integer age = 16;
@@ -280,10 +345,15 @@ public class StudentAiServiceImpl implements StudentAiService {
     }
 
     private Double calculateAttendancePercentage(Long studentId, String fullName) {
+        boolean uniqueName = isUniqueStudentName(fullName);
         List<Attendance> list = attendanceRepository.findAllByOrderByIdDesc();
         List<Attendance> studentList = list.stream()
-                .filter(a -> (a.getStudentId() != null && a.getStudentId().equals(studentId))
-                          || (fullName != null && fullName.equalsIgnoreCase(a.getStudentName())))
+                .filter(a -> {
+                    if (a.getStudentId() != null) {
+                        return a.getStudentId().equals(studentId);
+                    }
+                    return uniqueName && fullName != null && fullName.equalsIgnoreCase(a.getStudentName());
+                })
                 .toList();
 
         if (studentList.isEmpty()) {
@@ -299,9 +369,23 @@ public class StudentAiServiceImpl implements StudentAiService {
 
     private List<Marks> fetchStudentMarks(String fullName) {
         if (fullName == null || fullName.trim().isEmpty()) return List.of();
+        if (!isUniqueStudentName(fullName)) {
+            throw new DuplicateResourceException("Ambiguous student name: multiple students match.");
+        }
         return marksRepository.findAllByOrderByIdDesc().stream()
                 .filter(m -> fullName.equalsIgnoreCase(m.getStudentName()))
                 .toList();
+    }
+
+    private boolean isUniqueStudentName(String fullName) {
+        if (fullName == null || fullName.trim().isEmpty()) {
+            return false;
+        }
+        String norm = fullName.trim().toLowerCase();
+        long count = studentRepository.findAll().stream()
+                .filter(s -> s.getFullName() != null && s.getFullName().trim().toLowerCase().equals(norm))
+                .count();
+        return count <= 1;
     }
 
     private Double calculateCurrentPercentage(List<Marks> marksList) {
@@ -368,20 +452,52 @@ public class StudentAiServiceImpl implements StudentAiService {
 
     @Override
     public Map<String, Object> getDropoutRiskSummary(String className, Long teacherId, Long counselorId) {
+        Long effectiveTeacherId = teacherId;
+        Long effectiveCounselorId = counselorId;
+
+        if (!accessService.isAdmin()) {
+            if (accessService.isTeacher()) {
+                Teacher currentTeacher = accessService.findCurrentTeacher()
+                        .orElseThrow(() -> new AccessDeniedException("Access denied"));
+                if (teacherId != null && !teacherId.equals(currentTeacher.getId())) {
+                    throw new AccessDeniedException("Access denied");
+                }
+                if (counselorId != null) {
+                    throw new AccessDeniedException("Access denied");
+                }
+                effectiveTeacherId = currentTeacher.getId();
+            } else if (accessService.isCounselor()) {
+                Counselor currentCounselor = accessService.findCurrentCounselor()
+                        .orElseThrow(() -> new AccessDeniedException("Access denied"));
+                if (counselorId != null && !counselorId.equals(currentCounselor.getId())) {
+                    throw new AccessDeniedException("Access denied");
+                }
+                if (teacherId != null) {
+                    throw new AccessDeniedException("Access denied");
+                }
+                effectiveCounselorId = currentCounselor.getId();
+            } else {
+                throw new AccessDeniedException("Access denied");
+            }
+        }
+
+        final Long filterTeacherId = effectiveTeacherId;
+        final Long filterCounselorId = effectiveCounselorId;
+
         List<Student> students = studentRepository.findAll();
         if (className != null && !className.trim().isEmpty()) {
             students = students.stream()
                     .filter(s -> s.getClassName() != null && s.getClassName().equalsIgnoreCase(className.trim()))
                     .toList();
         }
-        if (teacherId != null) {
+        if (filterTeacherId != null) {
             students = students.stream()
-                    .filter(s -> s.getClassTeacher() != null && s.getClassTeacher().getId().equals(teacherId))
+                    .filter(s -> s.getClassTeacher() != null && s.getClassTeacher().getId().equals(filterTeacherId))
                     .toList();
         }
-        if (counselorId != null) {
+        if (filterCounselorId != null) {
             students = students.stream()
-                    .filter(s -> s.getCounselor() != null && s.getCounselor().getId().equals(counselorId))
+                    .filter(s -> s.getCounselor() != null && s.getCounselor().getId().equals(filterCounselorId))
                     .toList();
         }
 
@@ -412,7 +528,7 @@ public class StudentAiServiceImpl implements StudentAiService {
                 item.put("featureSummary", res.getFeatureSummary());
                 studentPredictions.add(item);
             } catch (Exception e) {
-                log.warn("Skipping student ID {} in risk summary due to error/missing profile: {}", student.getId(), e.getMessage());
+                log.warn("Skipping student ID {} in risk summary ({})", student.getId(), e.getClass().getSimpleName());
             }
         }
 

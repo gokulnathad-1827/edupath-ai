@@ -1,10 +1,13 @@
 package com.edupath.careerservice.controller;
 
+import com.edupath.careerservice.dto.CareerRequest;
 import com.edupath.careerservice.entity.Career;
 import com.edupath.careerservice.service.CareerService;
+import jakarta.validation.Valid;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -21,10 +24,11 @@ public class CareerController {
 
     // Create a new career
     @PostMapping
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Career> createCareer(
-            @RequestBody Career career) {
+            @Valid @RequestBody CareerRequest request) {
 
-        Career createdCareer = careerService.createCareer(career);
+        Career createdCareer = careerService.createCareer(toEntity(request));
 
         return new ResponseEntity<>(
                 createdCareer,
@@ -34,6 +38,7 @@ public class CareerController {
 
     // Get all careers
     @GetMapping
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<List<Career>> getAllCareers() {
 
         return ResponseEntity.ok(
@@ -43,6 +48,7 @@ public class CareerController {
 
     // Get career by ID
     @GetMapping("/{id}")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<Career> getCareerById(
             @PathVariable Long id) {
 
@@ -53,17 +59,19 @@ public class CareerController {
 
     // Update career
     @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Career> updateCareer(
             @PathVariable Long id,
-            @RequestBody Career career) {
+            @Valid @RequestBody CareerRequest request) {
 
         return ResponseEntity.ok(
-                careerService.updateCareer(id, career)
+                careerService.updateCareer(id, toEntity(request))
         );
     }
 
     // Delete career
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<String> deleteCareer(
             @PathVariable Long id) {
 
@@ -71,6 +79,18 @@ public class CareerController {
 
         return ResponseEntity.ok(
                 "Career deleted successfully"
+        );
+    }
+
+    private Career toEntity(CareerRequest request) {
+        return new Career(
+                request.getTitle().trim(),
+                request.getDescription(),
+                request.getCategory(),
+                request.getRequiredSkills(),
+                request.getEducation(),
+                request.getSalaryRange(),
+                request.getDemandLevel()
         );
     }
 }

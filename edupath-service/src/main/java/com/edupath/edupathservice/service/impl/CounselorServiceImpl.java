@@ -16,8 +16,10 @@ import com.edupath.edupathservice.repository.CounselorRepository;
 import com.edupath.edupathservice.repository.MarksRepository;
 import com.edupath.edupathservice.repository.StudentRepository;
 import com.edupath.edupathservice.repository.UserRepository;
+import com.edupath.edupathservice.security.CurrentUserAccessService;
 import com.edupath.edupathservice.service.CounselorService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -47,6 +49,18 @@ public class CounselorServiceImpl implements CounselorService {
 
     @Autowired
     private MarksRepository marksRepository;
+
+    @Autowired
+    private CurrentUserAccessService accessService;
+
+    private static boolean stringsDiffer(String requested, String existing) {
+        if (requested == null) {
+            return false;
+        }
+        String reqTrim = requested.trim();
+        String exTrim = existing == null ? "" : existing.trim();
+        return !reqTrim.equalsIgnoreCase(exTrim);
+    }
 
     private CounselorDTO toDTO(Counselor counselor) {
         if (counselor == null) return null;
@@ -105,16 +119,24 @@ public class CounselorServiceImpl implements CounselorService {
         Counselor counselor = counselorRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Counselor", "id", id));
 
+        accessService.requireCounselorAccess(counselor);
+        boolean admin = accessService.isAdmin();
+
+        if (!admin && (stringsDiffer(dto.getStatus(), counselor.getStatus())
+                || stringsDiffer(dto.getEmail(), counselor.getEmail()))) {
+            throw new AccessDeniedException("Access denied");
+        }
+
         if (dto.getFullName() != null) counselor.setFullName(dto.getFullName().trim());
-        if (dto.getEmail() != null) counselor.setEmail(dto.getEmail().trim());
+        if (admin && dto.getEmail() != null) counselor.setEmail(dto.getEmail().trim());
         if (dto.getPhoneNumber() != null) counselor.setPhoneNumber(dto.getPhoneNumber().trim());
         if (dto.getAddress() != null) counselor.setAddress(dto.getAddress().trim());
         if (dto.getQualification() != null) counselor.setQualification(dto.getQualification().trim());
         if (dto.getSpecialization() != null) counselor.setSpecialization(dto.getSpecialization().trim());
         if (dto.getExperience() != null) counselor.setExperience(dto.getExperience());
-        if (dto.getStatus() != null) counselor.setStatus(dto.getStatus().trim());
+        if (admin && dto.getStatus() != null) counselor.setStatus(dto.getStatus().trim());
 
-        if (counselor.getUser() == null) {
+        if (admin && counselor.getUser() == null) {
             Long numericUserId = dto.getNumericUserId();
             User user = null;
             if (numericUserId != null) {
@@ -132,7 +154,7 @@ public class CounselorServiceImpl implements CounselorService {
             if (counselor.getUser() != null) {
                 User user = counselor.getUser();
                 if (counselor.getFullName() != null) user.setFullName(counselor.getFullName());
-                if (counselor.getEmail() != null) user.setEmail(counselor.getEmail());
+                if (admin && counselor.getEmail() != null) user.setEmail(counselor.getEmail());
                 if (counselor.getPhoneNumber() != null) user.setPhoneNumber(counselor.getPhoneNumber());
                 userRepository.save(user);
             }
@@ -147,37 +169,37 @@ public class CounselorServiceImpl implements CounselorService {
     public CounselorDTO getCounselorById(Long id) {
         Counselor counselor = counselorRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Counselor", "id", id));
+        accessService.requireCounselorAccess(counselor);
         return toDTO(counselor);
     }
 
     @Override
+    @Transactional(readOnly = true)
     public CounselorDTO findCounselorByIdentifier(String identifier) {
         if (identifier == null || identifier.trim().isEmpty()) {
             throw new ResourceNotFoundException("Counselor", "identifier", identifier);
         }
         String cleanId = identifier.trim();
 
-        Optional<Counselor> byEmail = counselorRepository.findByEmail(cleanId);
-        if (byEmail.isPresent()) return toDTO(byEmail.get());
+        Counselor resolved = counselorRepository.findByEmail(cleanId)
+                .or(() -> counselorRepository.findByCounselorId(cleanId))
+                .orElse(null);
 
-        Optional<Counselor> byCId = counselorRepository.findByCounselorId(cleanId);
-        if (byCId.isPresent()) return toDTO(byCId.get());
-
-        try {
-            Long numericId = Long.parseLong(cleanId);
-            Optional<Counselor> byUserId = counselorRepository.findByUserId(numericId);
-            if (byUserId.isPresent()) return toDTO(byUserId.get());
-
-            Optional<Counselor> byId = counselorRepository.findById(numericId);
-            if (byId.isPresent()) return toDTO(byId.get());
-        } catch (NumberFormatException ignored) {}
-
-        if (cleanId.contains("@")) {
-            Optional<Counselor> fallbackByEmail = counselorRepository.findByEmail(cleanId.trim());
-            if (fallbackByEmail.isPresent()) return toDTO(fallbackByEmail.get());
+        if (resolved == null) {
+            try {
+                Long numericId = Long.parseLong(cleanId);
+                resolved = counselorRepository.findByUserId(numericId)
+                        .or(() -> counselorRepository.findById(numericId))
+                        .orElse(null);
+            } catch (NumberFormatException ignored) {}
         }
 
-        throw new ResourceNotFoundException("Counselor", "identifier", identifier);
+        if (resolved == null) {
+            throw new ResourceNotFoundException("Counselor", "identifier", identifier);
+        }
+
+        accessService.requireCounselorAccess(resolved);
+        return toDTO(resolved);
     }
 
     @Override
@@ -188,10 +210,18 @@ public class CounselorServiceImpl implements CounselorService {
     @Override
     @Transactional(readOnly = true)
     public List<CounselorDTO> getAllCounselors() {
-        return counselorRepository.findAll()
-                .stream()
-                .map(this::toDTO)
-                .collect(Collectors.toList());
+        if (accessService.isAdmin()) {
+            return counselorRepository.findAll()
+                    .stream()
+                    .map(this::toDTO)
+                    .collect(Collectors.toList());
+        }
+        if (accessService.isCounselor()) {
+            return accessService.findCurrentCounselor()
+                    .map(c -> List.of(toDTO(c)))
+                    .orElseGet(List::of);
+        }
+        throw new AccessDeniedException("Access denied");
     }
 
     @Override
@@ -282,6 +312,7 @@ public class CounselorServiceImpl implements CounselorService {
     public List<StudentDTO> getAssignedStudentsForCounselor(Long counselorId) {
         Counselor counselor = counselorRepository.findById(counselorId)
                 .orElseThrow(() -> new ResourceNotFoundException("Counselor", "id", counselorId));
+        accessService.requireCounselorAccess(counselor);
 
         List<Student> students = studentRepository.findByCounselor(counselor);
         return students.stream().map(this::toStudentDTO).collect(Collectors.toList());
@@ -292,14 +323,10 @@ public class CounselorServiceImpl implements CounselorService {
     public CounselorReportDTO getCounselorReport(Long counselorId) {
         Counselor counselor = counselorRepository.findById(counselorId)
                 .orElseThrow(() -> new ResourceNotFoundException("Counselor", "id", counselorId));
+        accessService.requireCounselorAccess(counselor);
 
         List<Student> assignedStudents = studentRepository.findByCounselor(counselor);
         List<CounselingSession> sessions = counselingSessionRepository.findByCounselor(counselor);
-        if (sessions.isEmpty() && counselor.getFullName() != null) {
-            sessions = counselingSessionRepository.findAll().stream()
-                    .filter(cs -> cs.getCounselorName() != null && cs.getCounselorName().equalsIgnoreCase(counselor.getFullName()))
-                    .toList();
-        }
 
         int totalSessions = sessions.size();
         int completedSessions = (int) sessions.stream().filter(cs -> "Completed".equalsIgnoreCase(cs.getStatus())).count();
@@ -307,6 +334,10 @@ public class CounselorServiceImpl implements CounselorService {
 
         List<Marks> allMarks = marksRepository.findAll();
         List<Attendance> allAttendance = attendanceRepository.findAll();
+        java.util.Map<String, Long> studentNameCounts = studentRepository.findAll().stream()
+                .map(Student::getFullName)
+                .filter(n -> n != null && !n.isBlank())
+                .collect(Collectors.groupingBy(n -> n.trim().toLowerCase(), Collectors.counting()));
 
         int highRiskCount = 0;
         int mediumRiskCount = 0;
@@ -317,10 +348,18 @@ public class CounselorServiceImpl implements CounselorService {
 
         if (assignedStudents != null) {
             for (Student s : assignedStudents) {
-                // Attendance
+                String normName = s.getFullName() == null ? "" : s.getFullName().trim().toLowerCase();
+                boolean uniqueName = !normName.isEmpty() && studentNameCounts.getOrDefault(normName, 0L) == 1L;
+
+                // Attendance: prefer studentId FK; fall back to name only if studentId is absent and name is unique
                 List<Attendance> sAtt = allAttendance.stream()
-                        .filter(a -> (a.getStudentId() != null && a.getStudentId().equals(s.getId()))
-                                || (a.getStudentName() != null && a.getStudentName().trim().equalsIgnoreCase(s.getFullName().trim())))
+                        .filter(a -> {
+                            if (a.getStudentId() != null) {
+                                return a.getStudentId().equals(s.getId());
+                            }
+                            return uniqueName && a.getStudentName() != null
+                                    && a.getStudentName().trim().equalsIgnoreCase(s.getFullName().trim());
+                        })
                         .toList();
 
                 Double attPct = null;
@@ -331,8 +370,8 @@ public class CounselorServiceImpl implements CounselorService {
                     hasAtt = true;
                 }
 
-                // Marks
-                List<Marks> sMarks = allMarks.stream()
+                // Marks: only match by name when name is unique across students
+                List<Marks> sMarks = !uniqueName ? List.of() : allMarks.stream()
                         .filter(m -> m.getStudentName() != null && m.getStudentName().trim().equalsIgnoreCase(s.getFullName().trim()))
                         .toList();
 

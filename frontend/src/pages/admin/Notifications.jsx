@@ -20,8 +20,7 @@ const Notifications = () => {
     const fetchNotifications = async () => {
         try {
             setLoading(true);
-            const adminUserId = user?.id || 1;
-            const data = await notificationApi.getNotificationsForUser(adminUserId, "ADMIN");
+            const data = await notificationApi.getMyNotifications();
             if (Array.isArray(data)) {
                 setNotifications(data);
             }
@@ -46,12 +45,13 @@ const Notifications = () => {
         }
 
         try {
+            const numericUserId = user?.id && !isNaN(Number(user.id)) ? Number(user.id) : null;
             const payload = {
                 text: newNotif.text.trim(),
                 message: newNotif.text.trim(),
                 type: newNotif.type,
                 targetRole: "ADMIN",
-                userId: user?.id || 1,
+                userId: numericUserId,
                 icon: newNotif.type === "success" ? "👤" : newNotif.type === "warning" ? "⚠️" : "📅"
             };
 

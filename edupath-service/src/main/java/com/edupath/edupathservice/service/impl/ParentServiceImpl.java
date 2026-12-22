@@ -10,8 +10,10 @@ import com.edupath.edupathservice.mapper.StudentMapper;
 import com.edupath.edupathservice.repository.ParentRepository;
 import com.edupath.edupathservice.repository.StudentRepository;
 import com.edupath.edupathservice.repository.UserRepository;
+import com.edupath.edupathservice.security.CurrentUserAccessService;
 import com.edupath.edupathservice.service.ParentService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -34,6 +36,18 @@ public class ParentServiceImpl implements ParentService {
 
     @Autowired
     private StudentMapper studentMapper;
+
+    @Autowired
+    private CurrentUserAccessService accessService;
+
+    private static boolean stringsDiffer(String requested, String existing) {
+        if (requested == null) {
+            return false;
+        }
+        String reqTrim = requested.trim();
+        String exTrim = existing == null ? "" : existing.trim();
+        return !reqTrim.equalsIgnoreCase(exTrim);
+    }
 
 
     private ParentDTO toDTO(Parent parent) {
@@ -99,20 +113,34 @@ public class ParentServiceImpl implements ParentService {
         Parent parent = parentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Parent", "id", id));
 
+        accessService.requireParentAccess(parent);
+        boolean admin = accessService.isAdmin();
+
+        if (!admin) {
+            if (stringsDiffer(dto.getChildName(), parent.getChildName())
+                    || stringsDiffer(dto.getStatus(), parent.getStatus())
+                    || stringsDiffer(dto.getEmail(), parent.getEmail())) {
+                throw new AccessDeniedException("Access denied");
+            }
+        }
+
         if (dto.getFullName() != null) parent.setFullName(dto.getFullName().trim());
         if (dto.getFatherName() != null) parent.setFatherName(dto.getFatherName().trim());
         if (dto.getMotherName() != null) parent.setMotherName(dto.getMotherName().trim());
         if (dto.getGuardianName() != null) parent.setGuardianName(dto.getGuardianName().trim());
         if (dto.getRelationship() != null) parent.setRelationship(dto.getRelationship().trim());
-        if (dto.getEmail() != null) parent.setEmail(dto.getEmail().trim());
         if (dto.getPhoneNumber() != null) parent.setPhoneNumber(dto.getPhoneNumber().trim());
         if (dto.getAddress() != null) parent.setAddress(dto.getAddress().trim());
         if (dto.getOccupation() != null) parent.setOccupation(dto.getOccupation().trim());
-        if (dto.getChildName() != null) parent.setChildName(dto.getChildName().trim());
-        if (dto.getStatus() != null) parent.setStatus(dto.getStatus().trim());
 
-        // Link User if not linked yet
-        if (parent.getUser() == null) {
+        if (admin) {
+            if (dto.getEmail() != null) parent.setEmail(dto.getEmail().trim());
+            if (dto.getChildName() != null) parent.setChildName(dto.getChildName().trim());
+            if (dto.getStatus() != null) parent.setStatus(dto.getStatus().trim());
+        }
+
+        // Only admins may alter user linkage
+        if (admin && parent.getUser() == null) {
             Long numericUserId = dto.getNumericUserId();
             User user = null;
             if (numericUserId != null) {
@@ -131,7 +159,7 @@ public class ParentServiceImpl implements ParentService {
             if (parent.getUser() != null) {
                 User user = parent.getUser();
                 if (parent.getFullName() != null) user.setFullName(parent.getFullName());
-                if (parent.getEmail() != null) user.setEmail(parent.getEmail());
+                if (admin && parent.getEmail() != null) user.setEmail(parent.getEmail());
                 if (parent.getPhoneNumber() != null) user.setPhoneNumber(parent.getPhoneNumber());
                 userRepository.save(user);
             }
@@ -146,52 +174,37 @@ public class ParentServiceImpl implements ParentService {
     public ParentDTO getParentById(Long id) {
         Parent parent = parentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Parent", "id", id));
+        accessService.requireParentAccess(parent);
         return toDTO(parent);
     }
 
     @Override
+    @Transactional(readOnly = true)
     public ParentDTO findParentByIdentifier(String identifier) {
         if (identifier == null || identifier.trim().isEmpty()) {
             throw new ResourceNotFoundException("Parent", "identifier", identifier);
         }
         String cleanId = identifier.trim();
 
-        // 1. Try email or parentId first
-        Optional<Parent> byEmail = parentRepository.findByEmail(cleanId);
-        if (byEmail.isPresent()) return toDTO(byEmail.get());
+        Parent resolved = parentRepository.findByEmail(cleanId)
+                .or(() -> parentRepository.findByParentId(cleanId))
+                .orElse(null);
 
-        Optional<Parent> byPId = parentRepository.findByParentId(cleanId);
-        if (byPId.isPresent()) return toDTO(byPId.get());
-
-        // 2. Try by userId or numeric entity ID
-        try {
-            Long numericId = Long.parseLong(cleanId);
-            Optional<Parent> byUserId = parentRepository.findByUserId(numericId);
-            if (byUserId.isPresent()) return toDTO(byUserId.get());
-
-            Optional<Parent> byId = parentRepository.findById(numericId);
-            if (byId.isPresent()) return toDTO(byId.get());
-        } catch (NumberFormatException ignored) {}
-
-        // 3. Fallback: If cleanId is an email, check if user exists or throw ResourceNotFoundException
-        if (cleanId.contains("@")) {
-            Optional<User> uOpt = userRepository.findByEmail(cleanId);
-            if (uOpt.isPresent()) {
-                User u = uOpt.get();
-                ParentDTO newParent = ParentDTO.builder()
-                        .parentId("PAR-" + System.currentTimeMillis())
-                        .fullName(u.getFullName() != null ? u.getFullName() : "Parent")
-                        .fatherName(u.getFullName() != null ? u.getFullName() : "Parent")
-                        .email(u.getEmail())
-                        .phoneNumber(u.getPhoneNumber())
-                        .status("ACTIVE")
-                        .userId(u.getId())
-                        .build();
-                return createParent(newParent);
-            }
+        if (resolved == null) {
+            try {
+                Long numericId = Long.parseLong(cleanId);
+                resolved = parentRepository.findByUserId(numericId)
+                        .or(() -> parentRepository.findById(numericId))
+                        .orElse(null);
+            } catch (NumberFormatException ignored) {}
         }
 
-        throw new ResourceNotFoundException("Parent", "identifier", identifier);
+        if (resolved == null) {
+            throw new ResourceNotFoundException("Parent", "identifier", identifier);
+        }
+
+        accessService.requireParentAccess(resolved);
+        return toDTO(resolved);
     }
 
     @Override
@@ -232,19 +245,11 @@ public class ParentServiceImpl implements ParentService {
         Parent parent = parentRepository.findById(parentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Parent", "id", parentId));
 
+        accessService.requireParentAccess(parent);
+
         List<Student> studentsByParent = studentRepository.findByParent(parent);
         if (!studentsByParent.isEmpty()) {
             return studentMapper.toDTO(studentsByParent.get(0));
-        }
-
-        if (parent.getChildName() != null && !parent.getChildName().trim().isEmpty()) {
-            String childName = parent.getChildName().trim();
-            Optional<Student> studentByName = studentRepository.findAll().stream()
-                    .filter(s -> s.getFullName() != null && s.getFullName().equalsIgnoreCase(childName))
-                    .findFirst();
-            if (studentByName.isPresent()) {
-                return studentMapper.toDTO(studentByName.get());
-            }
         }
 
         throw new ResourceNotFoundException("Student", "parentId", parentId);
@@ -256,24 +261,14 @@ public class ParentServiceImpl implements ParentService {
         Parent parent = parentRepository.findById(parentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Parent", "id", parentId));
 
+        accessService.requireParentAccess(parent);
+
         Student student = studentRepository.findById(studentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Student", "id", studentId));
 
-        boolean isLinked = false;
-        if (student.getParent() != null && student.getParent().getId().equals(parent.getId())) {
-            isLinked = true;
-        } else if (parent.getChildName() != null && student.getFullName() != null) {
-            String pChild = parent.getChildName().trim();
-            String sName = student.getFullName().trim();
-            if (pChild.equalsIgnoreCase(sName)) {
-                isLinked = true;
-            }
-        }
-
+        boolean isLinked = student.getParent() != null && student.getParent().getId().equals(parent.getId());
         if (!isLinked) {
-            throw new org.springframework.security.access.AccessDeniedException(
-                "Access Denied: Parent ID " + parentId + " (" + parent.getFullName() + ") is NOT authorized to access Student ID " + studentId + " (" + student.getFullName() + ")'s private records."
-            );
+            throw new AccessDeniedException("Access denied");
         }
     }
 }

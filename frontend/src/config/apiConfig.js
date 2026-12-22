@@ -27,6 +27,9 @@ export const API_URLS = {
   ai: AI_URL,
 };
 
+const ACCESS_TOKEN_KEY = 'edupath_token';
+const REFRESH_TOKEN_KEY = 'edupath_refresh_token';
+
 const PUBLIC_AUTH_ENDPOINTS = [
   '/auth/login',
   '/auth/register',
@@ -38,6 +41,17 @@ const PUBLIC_AUTH_ENDPOINTS = [
 const isPublicEndpoint = (url) => {
   if (!url) return false;
   return PUBLIC_AUTH_ENDPOINTS.some((ep) => url.includes(ep));
+};
+
+const isInvalidSyntheticToken = (value) => {
+  if (typeof value !== 'string') return true;
+  const trimmed = value.trim();
+  return (
+    !trimmed ||
+    trimmed === 'token' ||
+    trimmed === 'demo_token' ||
+    trimmed === 'dummy_jwt_token_edupath_2025'
+  );
 };
 
 const isExpiredTokenError = (error) => {
@@ -70,11 +84,103 @@ const extractErrorMessage = (error) => {
   return typeof candidate === 'string' ? candidate : JSON.stringify(candidate);
 };
 
-const clearAuthStorage = () => {
-  localStorage.removeItem('edupath_token');
+export const clearAuthStorage = () => {
+  localStorage.removeItem(ACCESS_TOKEN_KEY);
+  localStorage.removeItem(REFRESH_TOKEN_KEY);
   localStorage.removeItem('edupath_user');
   localStorage.removeItem('edupath_role');
   localStorage.removeItem('edupath_permissions');
+};
+
+let refreshPromise = null;
+let refreshPromiseSessionVersion = null;
+let authSessionVersion = 0;
+let sessionExpiryHandled = false;
+
+export const advanceAuthSessionVersion = () => {
+  authSessionVersion += 1;
+  refreshPromise = null;
+  refreshPromiseSessionVersion = null;
+  sessionExpiryHandled = false;
+  return authSessionVersion;
+};
+
+const createSessionChangedError = () => {
+  const err = new Error('Authentication session changed during token refresh.');
+  err.isSessionChanged = true;
+  return err;
+};
+
+const handleSessionExpired = () => {
+  clearAuthStorage();
+  sessionStorage.setItem(
+    'edupath_auth_message',
+    'Your session has expired. Please sign in again.'
+  );
+
+  if (window.location.pathname !== '/login' && !sessionExpiryHandled) {
+    sessionExpiryHandled = true;
+    window.location.href = '/login';
+  }
+};
+
+const performTokenRefresh = (expectedSessionVersion) => {
+  if (expectedSessionVersion !== authSessionVersion) {
+    return Promise.reject(createSessionChangedError());
+  }
+
+  if (refreshPromise && refreshPromiseSessionVersion === expectedSessionVersion) {
+    return refreshPromise;
+  }
+
+  const storedRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY);
+  if (isInvalidSyntheticToken(storedRefreshToken)) {
+    return Promise.reject(new Error('Missing or invalid refresh token.'));
+  }
+
+  const capturedVersion = expectedSessionVersion;
+  const activePromise = axios
+    .post(
+      `${AUTH_URL}/auth/refresh-token`,
+      { refreshToken: storedRefreshToken },
+      {
+        timeout: 15000,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    )
+    .then((refreshRes) => {
+      if (
+        capturedVersion !== authSessionVersion ||
+        localStorage.getItem(REFRESH_TOKEN_KEY) !== storedRefreshToken
+      ) {
+        throw createSessionChangedError();
+      }
+
+      const newAccessToken = refreshRes.data?.token;
+      const newRefreshToken = refreshRes.data?.refreshToken;
+
+      if (
+        isInvalidSyntheticToken(newAccessToken) ||
+        isInvalidSyntheticToken(newRefreshToken)
+      ) {
+        throw new Error('Refresh response did not contain valid tokens.');
+      }
+
+      localStorage.setItem(ACCESS_TOKEN_KEY, newAccessToken);
+      localStorage.setItem(REFRESH_TOKEN_KEY, newRefreshToken);
+      sessionExpiryHandled = false;
+      return newAccessToken;
+    })
+    .finally(() => {
+      if (refreshPromise === activePromise) {
+        refreshPromise = null;
+        refreshPromiseSessionVersion = null;
+      }
+    });
+
+  refreshPromise = activePromise;
+  refreshPromiseSessionVersion = capturedVersion;
+  return activePromise;
 };
 
 const createApiClient = (baseURL, { timeout = 15000, attachAuth = true } = {}) => {
@@ -91,12 +197,26 @@ const createApiClient = (baseURL, { timeout = 15000, attachAuth = true } = {}) =
       const url = config.url || '';
 
       if (!attachAuth || isPublicEndpoint(url)) {
-        delete config.headers.Authorization;
+        if (typeof config.headers?.delete === 'function') {
+          config.headers.delete('Authorization');
+        } else if (config.headers) {
+          delete config.headers.Authorization;
+        }
       } else {
-        const token = localStorage.getItem('edupath_token');
+        config._sessionVersion = authSessionVersion;
+        const accessToken = localStorage.getItem(ACCESS_TOKEN_KEY);
 
-        if (token && token !== 'dummy_jwt_token_edupath_2025') {
-          config.headers.Authorization = `Bearer ${token}`;
+        if (!isInvalidSyntheticToken(accessToken)) {
+          if (typeof config.headers?.set === 'function') {
+            config.headers.set('Authorization', `Bearer ${accessToken}`);
+          } else {
+            config.headers = config.headers || {};
+            config.headers.Authorization = `Bearer ${accessToken}`;
+          }
+        } else if (typeof config.headers?.delete === 'function') {
+          config.headers.delete('Authorization');
+        } else if (config.headers) {
+          delete config.headers.Authorization;
         }
       }
 
@@ -113,51 +233,68 @@ const createApiClient = (baseURL, { timeout = 15000, attachAuth = true } = {}) =
       const currentRole = localStorage.getItem('edupath_role') || 'Unknown';
       const url = originalRequest?.url || 'Unknown Endpoint';
 
-      if (attachAuth && status === 401) {
-        const storedToken = localStorage.getItem('edupath_token');
+      const isStaleSessionRequest =
+        originalRequest?._sessionVersion !== undefined &&
+        originalRequest._sessionVersion !== authSessionVersion;
 
-        if (storedToken && originalRequest && !originalRequest._retry && !isPublicEndpoint(url)) {
+      if (attachAuth && status === 401 && !isPublicEndpoint(url)) {
+        if (isStaleSessionRequest) {
+          return Promise.reject(error);
+        }
+
+        const requestSessionVersion =
+          originalRequest?._sessionVersion !== undefined
+            ? originalRequest._sessionVersion
+            : authSessionVersion;
+        const storedRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY);
+
+        if (
+          originalRequest &&
+          !originalRequest._retry &&
+          !isInvalidSyntheticToken(storedRefreshToken)
+        ) {
           originalRequest._retry = true;
 
           try {
-            const refreshRes = await axios.post(
-              `${AUTH_URL}/auth/refresh-token`,
-              { token: storedToken }
-            );
-
-            if (refreshRes.data?.token) {
-              const newToken = refreshRes.data.token;
-              localStorage.setItem('edupath_token', newToken);
-              originalRequest.headers.Authorization = `Bearer ${newToken}`;
-              return instance(originalRequest);
+            const newAccessToken = await performTokenRefresh(requestSessionVersion);
+            if (
+              requestSessionVersion !== authSessionVersion ||
+              isInvalidSyntheticToken(localStorage.getItem(ACCESS_TOKEN_KEY))
+            ) {
+              return Promise.reject(error);
             }
+            if (typeof originalRequest.headers?.set === 'function') {
+              originalRequest.headers.set('Authorization', `Bearer ${newAccessToken}`);
+            } else {
+              originalRequest.headers = originalRequest.headers || {};
+              originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
+            }
+            return instance(originalRequest);
           } catch (refreshErr) {
-            console.warn('[API Auth] Refresh token attempt failed:', refreshErr);
+            if (
+              refreshErr?.isSessionChanged ||
+              requestSessionVersion !== authSessionVersion
+            ) {
+              return Promise.reject(error);
+            }
+            const refreshStatus = refreshErr?.response?.status;
+            console.warn(
+              refreshStatus
+                ? `[API Auth] Refresh token request failed (status=${refreshStatus}).`
+                : '[API Auth] Refresh token request failed.'
+            );
+            handleSessionExpired();
           }
-        }
-
-        clearAuthStorage();
-        sessionStorage.setItem(
-          'edupath_auth_message',
-          'Your session has expired. Please sign in again.'
-        );
-
-        if (window.location.pathname !== '/login') {
-          window.location.href = '/login';
+        } else {
+          handleSessionExpired();
         }
       } else if (attachAuth && status === 403) {
         if (isExpiredTokenError(error)) {
-          clearAuthStorage();
-          sessionStorage.setItem(
-            'edupath_auth_message',
-            'Your session has expired. Please sign in again.'
-          );
-
-          if (window.location.pathname !== '/login') {
-            window.location.href = '/login';
+          if (!isStaleSessionRequest) {
+            handleSessionExpired();
           }
         } else {
-          const tokenPresent = !!localStorage.getItem('edupath_token');
+          const tokenPresent = !isInvalidSyntheticToken(localStorage.getItem(ACCESS_TOKEN_KEY));
 
           console.error(
             `[API 403 Forbidden Mismatch Report]\n` +

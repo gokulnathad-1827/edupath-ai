@@ -18,8 +18,8 @@ export const authApi = {
     return res.data;
   },
 
-  refreshToken: async (token) => {
-    const res = await authApiClient.post('/auth/refresh-token', { token });
+  refreshToken: async (refreshToken) => {
+    const res = await authApiClient.post('/auth/refresh-token', { refreshToken });
     return res.data;
   },
 

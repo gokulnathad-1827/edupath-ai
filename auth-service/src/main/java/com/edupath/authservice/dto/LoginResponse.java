@@ -14,6 +14,7 @@ import lombok.Setter;
 public class LoginResponse {
 
     private String token;
+    private String refreshToken;
     private String type;
     private String id;
     private String fullName;

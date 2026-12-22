@@ -4,6 +4,8 @@ import com.edupath.authservice.dto.ChangePasswordRequest;
 import com.edupath.authservice.dto.ForgotPasswordRequest;
 import com.edupath.authservice.dto.LoginRequest;
 import com.edupath.authservice.dto.LoginResponse;
+import com.edupath.authservice.dto.RefreshTokenRequest;
+import com.edupath.authservice.dto.RefreshTokenResponse;
 import com.edupath.authservice.dto.RegisterRequest;
 import com.edupath.authservice.dto.ResetPasswordRequest;
 import com.edupath.authservice.dto.UserResponse;
@@ -34,13 +36,8 @@ public class AuthController {
     }
 
     @PostMapping("/refresh-token")
-    public ResponseEntity<Map<String, String>> refreshToken(@RequestBody Map<String, String> request) {
-        String token = request.get("token");
-        String newToken = authService.refreshToken(token);
-        Map<String, String> response = Map.of(
-                "token", newToken,
-                "type", "Bearer");
-        return ResponseEntity.ok(response);
+    public ResponseEntity<RefreshTokenResponse> refreshToken(@Valid @RequestBody RefreshTokenRequest request) {
+        return ResponseEntity.ok(authService.refreshToken(request.getRefreshToken()));
     }
 
     @PostMapping("/forgot-password")

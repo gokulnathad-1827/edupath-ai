@@ -23,8 +23,10 @@ import com.edupath.edupathservice.repository.ParentRepository;
 import com.edupath.edupathservice.repository.StudentRepository;
 import com.edupath.edupathservice.repository.TeacherRepository;
 import com.edupath.edupathservice.repository.UserRepository;
+import com.edupath.edupathservice.security.CurrentUserAccessService;
 import com.edupath.edupathservice.service.StudentService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,6 +48,16 @@ public class StudentServiceImpl implements StudentService {
     private final AttendanceRepository attendanceRepository;
     private final MarksRepository marksRepository;
     private final StudentMapper studentMapper;
+    private final CurrentUserAccessService accessService;
+
+    private static boolean stringsDiffer(String requested, String existing) {
+        if (requested == null) {
+            return false;
+        }
+        String reqTrim = requested.trim();
+        String exTrim = existing == null ? "" : existing.trim();
+        return !reqTrim.equalsIgnoreCase(exTrim);
+    }
 
     @Override
     public StudentDTO createStudent(StudentDTO dto) {
@@ -72,14 +84,14 @@ public class StudentServiceImpl implements StudentService {
             student.setAdmissionNumber("ADM-" + System.currentTimeMillis());
         }
 
-        // User linkage (assign user if provided, or auto-create dedicated user to satisfy database constraints)
+        // Link only an existing User account; never fabricate placeholder passwords or pick an arbitrary role
         User existingUser = null;
         Long numericUserId = dto.getNumericUserId();
         if (numericUserId != null) {
             existingUser = userRepository.findById(numericUserId).orElse(null);
         }
-        if (existingUser == null && dto.getEmail() != null) {
-            existingUser = userRepository.findByEmail(dto.getEmail()).orElse(null);
+        if (existingUser == null && dto.getEmail() != null && !dto.getEmail().trim().isEmpty()) {
+            existingUser = userRepository.findByEmail(dto.getEmail().trim()).orElse(null);
         }
 
         if (existingUser != null) {
@@ -87,24 +99,6 @@ public class StudentServiceImpl implements StudentService {
             if (studentWithUser.isEmpty()) {
                 student.setUser(existingUser);
             }
-        } else {
-            com.edupath.edupathservice.entity.Role studentRole = userRepository.findAll()
-                    .stream()
-                    .filter(u -> u.getRole() != null)
-                    .map(User::getRole)
-                    .findFirst()
-                    .orElse(null);
-
-            User newStudentUser = User.builder()
-                    .fullName(student.getFullName() != null && !student.getFullName().trim().isEmpty() ? student.getFullName().trim() : "New Student")
-                    .email(dto.getEmail() != null ? dto.getEmail() : "student_" + System.currentTimeMillis() + "@edupath.com")
-                    .password("$2a$10$eD0hXg8Z9Pz/9z...password")
-                    .role(studentRole)
-                    .enabled(true)
-                    .createdAt(java.time.LocalDateTime.now())
-                    .build();
-            User savedUser = userRepository.save(newStudentUser);
-            student.setUser(savedUser);
         }
 
         // Optional Parent
@@ -142,21 +136,51 @@ public class StudentServiceImpl implements StudentService {
                 .orElseThrow(() ->
                         new ResourceNotFoundException("Student", "id", id));
 
-        if (dto.getFullName() != null) student.setFullName(dto.getFullName().trim());
+        accessService.requireStudentUpdateAccess(student);
+        boolean admin = accessService.isAdmin();
+
+        if (!admin) {
+            Long currentParentId = student.getParent() != null ? student.getParent().getId() : null;
+            Long currentCounselorId = student.getCounselor() != null ? student.getCounselor().getId() : null;
+            Long currentTeacherId = student.getClassTeacher() != null ? student.getClassTeacher().getId() : null;
+
+            if (dto.getParentId() != null && !dto.getParentId().equals(currentParentId)) {
+                throw new AccessDeniedException("Access denied");
+            }
+            if (dto.getCounselorId() != null && !dto.getCounselorId().equals(currentCounselorId)) {
+                throw new AccessDeniedException("Access denied");
+            }
+            if (dto.getClassTeacherId() != null && !dto.getClassTeacherId().equals(currentTeacherId)) {
+                throw new AccessDeniedException("Access denied");
+            }
+            if (stringsDiffer(dto.getStatus(), student.getStatus())
+                    || stringsDiffer(dto.getEmail(), student.getEmail())
+                    || stringsDiffer(dto.getFullName(), student.getFullName())
+                    || stringsDiffer(dto.getClassName(), student.getClassName())
+                    || stringsDiffer(dto.getSection(), student.getSection())
+                    || stringsDiffer(dto.getAcademicYear(), student.getAcademicYear())) {
+                throw new AccessDeniedException("Access denied");
+            }
+        }
+
         if (dto.getGender() != null) student.setGender(dto.getGender());
         if (dto.getDateOfBirth() != null) student.setDateOfBirth(dto.getDateOfBirth());
-        if (dto.getClassName() != null) student.setClassName(dto.getClassName().trim());
-        if (dto.getSection() != null) student.setSection(dto.getSection().trim());
-        if (dto.getAcademicYear() != null) student.setAcademicYear(dto.getAcademicYear());
         if (dto.getBloodGroup() != null) student.setBloodGroup(dto.getBloodGroup());
         if (dto.getAddress() != null) student.setAddress(dto.getAddress().trim());
         if (dto.getPhoneNumber() != null) student.setPhoneNumber(dto.getPhoneNumber().trim());
         if (dto.getParentPhone() != null) student.setParentPhone(dto.getParentPhone().trim());
-        if (dto.getEmail() != null) student.setEmail(dto.getEmail().trim());
-        if (dto.getStatus() != null) student.setStatus(dto.getStatus());
 
-        // Link User if not linked yet
-        if (student.getUser() == null) {
+        if (admin) {
+            if (dto.getFullName() != null) student.setFullName(dto.getFullName().trim());
+            if (dto.getClassName() != null) student.setClassName(dto.getClassName().trim());
+            if (dto.getSection() != null) student.setSection(dto.getSection().trim());
+            if (dto.getAcademicYear() != null) student.setAcademicYear(dto.getAcademicYear());
+            if (dto.getEmail() != null) student.setEmail(dto.getEmail().trim());
+            if (dto.getStatus() != null) student.setStatus(dto.getStatus());
+        }
+
+        // Only admins may alter user linkage or assignments
+        if (admin && student.getUser() == null) {
             Long numericUserId = dto.getNumericUserId();
             User user = null;
             if (numericUserId != null) {
@@ -177,28 +201,28 @@ public class StudentServiceImpl implements StudentService {
         try {
             if (student.getUser() != null) {
                 User user = student.getUser();
-                if (dto.getFullName() != null) user.setFullName(dto.getFullName().trim());
-                if (dto.getEmail() != null) user.setEmail(dto.getEmail().trim());
+                if (admin && dto.getFullName() != null) user.setFullName(dto.getFullName().trim());
+                if (admin && dto.getEmail() != null) user.setEmail(dto.getEmail().trim());
                 if (dto.getPhoneNumber() != null) user.setPhoneNumber(dto.getPhoneNumber().trim());
                 userRepository.save(user);
             }
         } catch (Exception ignored) {}
 
-        if (dto.getParentId() != null) {
+        if (admin && dto.getParentId() != null) {
             Parent parent = parentRepository.findById(dto.getParentId())
                     .orElseThrow(() ->
                             new ResourceNotFoundException("Parent", "id", dto.getParentId()));
             student.setParent(parent);
         }
 
-        if (dto.getCounselorId() != null) {
+        if (admin && dto.getCounselorId() != null) {
             Counselor counselor = counselorRepository.findById(dto.getCounselorId())
                     .orElseThrow(() ->
                             new ResourceNotFoundException("Counselor", "id", dto.getCounselorId()));
             student.setCounselor(counselor);
         }
 
-        if (dto.getClassTeacherId() != null) {
+        if (admin && dto.getClassTeacherId() != null) {
             Teacher teacher = teacherRepository.findById(dto.getClassTeacherId())
                     .orElseThrow(() ->
                             new ResourceNotFoundException("Teacher", "id", dto.getClassTeacherId()));
@@ -215,7 +239,7 @@ public class StudentServiceImpl implements StudentService {
         Student student = studentRepository.findById(id)
                 .orElseThrow(() ->
                         new ResourceNotFoundException("Student", "id", id));
-
+        accessService.requireStudentReadAccess(student);
         return studentMapper.toDTO(student);
     }
 
@@ -226,7 +250,7 @@ public class StudentServiceImpl implements StudentService {
         Student student = studentRepository.findByStudentId(studentId)
                 .orElseThrow(() ->
                         new ResourceNotFoundException("Student", "studentId", studentId));
-
+        accessService.requireStudentReadAccess(student);
         return studentMapper.toDTO(student);
     }
 
@@ -237,7 +261,7 @@ public class StudentServiceImpl implements StudentService {
         Student student = studentRepository.findByAdmissionNumber(admissionNumber)
                 .orElseThrow(() ->
                         new ResourceNotFoundException("Student", "admissionNumber", admissionNumber));
-
+        accessService.requireStudentReadAccess(student);
         return studentMapper.toDTO(student);
     }
 
@@ -248,7 +272,7 @@ public class StudentServiceImpl implements StudentService {
         Student student = studentRepository.findByUserId(userId)
                 .orElseThrow(() ->
                         new ResourceNotFoundException("Student", "userId", userId));
-
+        accessService.requireStudentReadAccess(student);
         return studentMapper.toDTO(student);
     }
 
@@ -258,6 +282,7 @@ public class StudentServiceImpl implements StudentService {
         Student student = studentRepository.findByEmail(email)
                 .orElseThrow(() ->
                         new ResourceNotFoundException("Student", "email", email));
+        accessService.requireStudentReadAccess(student);
         return studentMapper.toDTO(student);
     }
 
@@ -269,28 +294,22 @@ public class StudentServiceImpl implements StudentService {
         }
         String clean = identifier.trim();
 
+        Student resolved = null;
         try {
             Long numericId = Long.parseLong(clean);
-            Optional<Student> byUserId = studentRepository.findByUserId(numericId);
-            if (byUserId.isPresent()) return studentMapper.toDTO(byUserId.get());
-            Optional<Student> byId = studentRepository.findById(numericId);
-            if (byId.isPresent()) return studentMapper.toDTO(byId.get());
+            resolved = studentRepository.findByUserId(numericId)
+                    .or(() -> studentRepository.findById(numericId))
+                    .orElse(null);
         } catch (NumberFormatException ignored) {}
 
-        Optional<Student> byEmail = studentRepository.findByEmail(clean);
-        if (byEmail.isPresent()) return studentMapper.toDTO(byEmail.get());
+        if (resolved == null) {
+            resolved = studentRepository.findByEmail(clean)
+                    .or(() -> studentRepository.findByStudentId(clean))
+                    .orElseThrow(() -> new ResourceNotFoundException("Student", "identifier", clean));
+        }
 
-        Optional<Student> byStudentId = studentRepository.findByStudentId(clean);
-        if (byStudentId.isPresent()) return studentMapper.toDTO(byStudentId.get());
-
-        String targetEmail = clean.contains("@") ? clean : "student@edupath.com";
-        Optional<Student> fallbackByEmail = studentRepository.findByEmail(targetEmail);
-        if (fallbackByEmail.isPresent()) return studentMapper.toDTO(fallbackByEmail.get());
-
-        return studentRepository.findAll().stream()
-                .findFirst()
-                .map(studentMapper::toDTO)
-                .orElseThrow(() -> new ResourceNotFoundException("Student", "identifier", clean));
+        accessService.requireStudentReadAccess(resolved);
+        return studentMapper.toDTO(resolved);
     }
 
     @Override
@@ -300,21 +319,55 @@ public class StudentServiceImpl implements StudentService {
         Student student = studentRepository.findByRollNumber(rollNumber)
                 .orElseThrow(() ->
                         new ResourceNotFoundException("Student", "rollNumber", rollNumber));
-
+        accessService.requireStudentReadAccess(student);
         return studentMapper.toDTO(student);
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<StudentDTO> getStudentsByClass(String className, String section) {
-        return studentMapper.toDTOList(
-                studentRepository.findByClassNameAndSection(className, section));
+        List<Student> students = studentRepository.findByClassNameAndSection(className, section);
+        return studentMapper.toDTOList(filterStudentsForCaller(students));
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<StudentDTO> getAllStudents() {
-        return studentMapper.toDTOList(studentRepository.findAll());
+        if (accessService.isAdmin()) {
+            return studentMapper.toDTOList(studentRepository.findAll());
+        }
+        if (accessService.isTeacher()) {
+            Teacher teacher = accessService.findCurrentTeacher()
+                    .orElseThrow(() -> new AccessDeniedException("Access denied"));
+            return studentMapper.toDTOList(studentRepository.findByClassTeacher(teacher));
+        }
+        if (accessService.isCounselor()) {
+            Counselor counselor = accessService.findCurrentCounselor()
+                    .orElseThrow(() -> new AccessDeniedException("Access denied"));
+            return studentMapper.toDTOList(studentRepository.findByCounselor(counselor));
+        }
+        throw new AccessDeniedException("Access denied");
+    }
+
+    private List<Student> filterStudentsForCaller(List<Student> students) {
+        if (accessService.isAdmin()) {
+            return students;
+        }
+        if (accessService.isTeacher()) {
+            Teacher teacher = accessService.findCurrentTeacher()
+                    .orElseThrow(() -> new AccessDeniedException("Access denied"));
+            return students.stream()
+                    .filter(s -> s.getClassTeacher() != null && teacher.getId().equals(s.getClassTeacher().getId()))
+                    .toList();
+        }
+        if (accessService.isCounselor()) {
+            Counselor counselor = accessService.findCurrentCounselor()
+                    .orElseThrow(() -> new AccessDeniedException("Access denied"));
+            return students.stream()
+                    .filter(s -> s.getCounselor() != null && counselor.getId().equals(s.getCounselor().getId()))
+                    .toList();
+        }
+        throw new AccessDeniedException("Access denied");
     }
 
     @Override
@@ -382,6 +435,7 @@ public class StudentServiceImpl implements StudentService {
     public StudentOverallPercentageDTO getStudentOverallPercentage(Long id) {
         Student student = studentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Student", "id", id));
+        accessService.requireStudentReadAccess(student);
 
         String fullName = student.getFullName();
         List<Marks> allMarks = marksRepository.findAllByOrderByIdDesc();
@@ -448,6 +502,7 @@ public class StudentServiceImpl implements StudentService {
     public StudentClassRankDTO getStudentClassRank(Long id) {
         Student student = studentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Student", "id", id));
+        accessService.requireStudentReadAccess(student);
 
         String className = student.getClassName() != null ? student.getClassName().trim() : "";
         String section = student.getSection() != null ? student.getSection().trim() : "";
@@ -567,6 +622,7 @@ public class StudentServiceImpl implements StudentService {
     public StudentAttendanceSummaryDTO getStudentAttendanceSummary(Long id) {
         Student student = studentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Student", "id", id));
+        accessService.requireStudentReadAccess(student);
 
         String fullName = student.getFullName();
         List<Attendance> allAttendance = attendanceRepository.findAllByOrderByIdDesc();
@@ -619,6 +675,7 @@ public class StudentServiceImpl implements StudentService {
     public List<com.edupath.edupathservice.dto.StudentSubjectAttendanceDTO> getStudentSubjectAttendance(Long id) {
         Student student = studentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Student", "id", id));
+        accessService.requireStudentReadAccess(student);
 
         String fullName = student.getFullName();
         List<Attendance> allAttendance = attendanceRepository.findAllByOrderByIdDesc();
@@ -671,6 +728,7 @@ public class StudentServiceImpl implements StudentService {
     public List<com.edupath.edupathservice.dto.MarksDTO> getStudentMarks(Long id) {
         Student student = studentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Student", "id", id));
+        accessService.requireStudentReadAccess(student);
 
         String fullName = student.getFullName();
         List<Marks> allMarks = marksRepository.findAllByOrderByIdDesc();

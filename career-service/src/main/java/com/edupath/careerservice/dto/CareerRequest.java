@@ -1,13 +1,30 @@
 package com.edupath.careerservice.dto;
 
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+
 public class CareerRequest {
 
+    @NotBlank(message = "Career title is required")
+    @Size(max = 255, message = "Career title must not exceed 255 characters")
     private String title;
+
+    @Size(max = 255, message = "Description must not exceed 255 characters")
     private String description;
+
+    @Size(max = 255, message = "Category must not exceed 255 characters")
     private String category;
+
+    @Size(max = 255, message = "Required skills must not exceed 255 characters")
     private String requiredSkills;
+
+    @Size(max = 255, message = "Education must not exceed 255 characters")
     private String education;
+
+    @Size(max = 255, message = "Salary range must not exceed 255 characters")
     private String salaryRange;
+
+    @Size(max = 255, message = "Demand level must not exceed 255 characters")
     private String demandLevel;
 
     public CareerRequest() {

@@ -1,11 +1,16 @@
 import logging
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from app.schemas.career import CareerAssessmentRequest, CareerRecommendationResponse
+from app.security import verify_internal_api_key
 from app.services.ai_service import ai_service_instance
 from app.services.ollama_service import OllamaServiceError
 
 logger = logging.getLogger("career_route")
-router = APIRouter(prefix="/api/ai", tags=["Career AI"])
+router = APIRouter(
+    prefix="/api/ai",
+    tags=["Career AI"],
+    dependencies=[Depends(verify_internal_api_key)],
+)
 
 
 @router.post("/career-recommendation", response_model=CareerRecommendationResponse)
@@ -17,22 +22,20 @@ def get_career_recommendation(request: CareerAssessmentRequest):
     try:
         return ai_service_instance.process_career_assessment(request)
     except ValueError as val_err:
-        # Invalid Ollama header/environment configuration (e.g., partial CF Access pair)
+        logger.error("Configuration error in career recommendation: %s", type(val_err).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(val_err)
+            detail="AI service configuration error.",
         )
     except OllamaServiceError as ollama_err:
-        # Ollama unavailable, auth failure, timeout, or malformed/incomplete output
-        logger.warning("Career recommendation failed: %s", ollama_err)
+        logger.warning("Career recommendation failed: %s", type(ollama_err).__name__)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(ollama_err)
+            detail="AI service is temporarily unavailable.",
         )
     except Exception as exc:
-        # Log error type without exposing sensitive headers, tokens, or payloads
         logger.error("Unexpected error in career recommendation: %s", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="AI service is temporarily unavailable"
+            detail="AI service is temporarily unavailable.",
         )

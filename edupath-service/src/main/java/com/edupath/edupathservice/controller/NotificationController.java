@@ -19,7 +19,7 @@ public class NotificationController {
     private final NotificationService notificationService;
 
     @GetMapping
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<List<NotificationDTO>> getAllNotifications(
             @RequestParam(required = false) Long userId,
             @RequestParam(required = false) String role) {
@@ -29,8 +29,14 @@ public class NotificationController {
         return ResponseEntity.ok(notificationService.getAllNotifications());
     }
 
+    @GetMapping("/me")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<List<NotificationDTO>> getMyNotifications() {
+        return ResponseEntity.ok(notificationService.getNotificationsForCurrentUser());
+    }
+
     @GetMapping("/user/{userId}")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<List<NotificationDTO>> getNotificationsForUser(
             @PathVariable Long userId,
             @RequestParam(required = false) String role) {
@@ -38,13 +44,13 @@ public class NotificationController {
     }
 
     @PostMapping
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<NotificationDTO> createNotification(@RequestBody NotificationDTO dto) {
         return new ResponseEntity<>(notificationService.createNotification(dto), HttpStatus.CREATED);
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Map<String, String>> deleteNotification(@PathVariable Long id) {
         notificationService.deleteNotification(id);
         return ResponseEntity.ok(Map.of("message", "Notification deleted successfully"));

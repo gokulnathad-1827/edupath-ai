@@ -132,7 +132,7 @@ const Dashboard = () => {
                 fetchAiExplanation(riskRes);
 
                 // Fetch recent notifications
-                const notifs = await edupathApi.getAllNotifications().catch(() => []);
+                const notifs = await edupathApi.getMyNotifications().catch(() => []);
                 if (Array.isArray(notifs) && notifs.length > 0) {
                     setUpdates(notifs.slice(0, 3).map((n, i) => ({
                         id: n.id || i,

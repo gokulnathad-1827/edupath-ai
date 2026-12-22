@@ -3,6 +3,7 @@ package com.edupath.authservice.service.impl;
 import com.edupath.authservice.dto.ForgotPasswordRequest;
 import com.edupath.authservice.dto.LoginRequest;
 import com.edupath.authservice.dto.LoginResponse;
+import com.edupath.authservice.dto.RefreshTokenResponse;
 import com.edupath.authservice.dto.RegisterRequest;
 import com.edupath.authservice.dto.ResetPasswordRequest;
 import com.edupath.authservice.dto.UserResponse;
@@ -17,6 +18,9 @@ import com.edupath.authservice.security.CustomUserDetailsService;
 import com.edupath.authservice.security.JwtService;
 import com.edupath.authservice.service.AuthService;
 import com.edupath.authservice.service.EmailService;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.ExpiredJwtException;
+import io.jsonwebtoken.JwtException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
@@ -25,6 +29,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -106,13 +111,15 @@ public class AuthServiceImpl implements AuthService {
                 new UsernamePasswordAuthenticationToken(request.getEmail(), request.getPassword()));
 
         User user = userRepository.findByEmail(request.getEmail())
-                .orElseThrow(() -> new RuntimeException("User not found with email: " + request.getEmail()));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials"));
 
         CustomUserDetails userDetails = new CustomUserDetails(user);
-        String jwtToken = jwtService.generateAccessToken(userDetails);
+        String accessToken = jwtService.generateAccessToken(userDetails);
+        String refreshToken = jwtService.generateRefreshToken(userDetails);
 
         return LoginResponse.builder()
-                .token(jwtToken)
+                .token(accessToken)
+                .refreshToken(refreshToken)
                 .type("Bearer")
                 .id(user.getId())
                 .fullName(user.getFullName())
@@ -121,16 +128,51 @@ public class AuthServiceImpl implements AuthService {
                 .build();
     }
 
+    /**
+     * Stateless refresh-token rotation: issues a new access token and refresh token.
+     * Note: previously issued refresh tokens are not revoked server-side; persistent
+     * revocation and reuse detection remain future hardening work.
+     */
     @Override
-    public String refreshToken(String token) {
-        String userEmail = jwtService.extractUsername(token);
-        UserDetails userDetails = userDetailsService.loadUserByUsername(userEmail);
-
-        if (!jwtService.isTokenValid(token, userDetails)) {
-            throw new RuntimeException("Invalid or expired refresh token");
+    public RefreshTokenResponse refreshToken(String refreshToken) {
+        if (refreshToken == null || refreshToken.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Refresh token is required");
         }
 
-        return jwtService.generateAccessToken(userDetails);
+        final Claims claims;
+        try {
+            claims = jwtService.parseAndValidateRefreshToken(refreshToken);
+        } catch (ExpiredJwtException e) {
+            log.warn("[AuthService] Rejected expired refresh token.");
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid or expired refresh token");
+        } catch (JwtException | IllegalArgumentException e) {
+            log.warn("[AuthService] Rejected invalid refresh token ({}).", e.getClass().getSimpleName());
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid or expired refresh token");
+        }
+
+        final String userEmail = claims.getSubject();
+        final UserDetails userDetails;
+        try {
+            userDetails = userDetailsService.loadUserByUsername(userEmail);
+        } catch (UsernameNotFoundException e) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid or expired refresh token");
+        }
+
+        if (!userDetails.isEnabled()
+                || !userDetails.isAccountNonExpired()
+                || !userDetails.isAccountNonLocked()
+                || !userDetails.isCredentialsNonExpired()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid or expired refresh token");
+        }
+
+        String newAccessToken = jwtService.generateAccessToken(userDetails);
+        String newRefreshToken = jwtService.generateRefreshToken(userDetails);
+
+        return RefreshTokenResponse.builder()
+                .token(newAccessToken)
+                .refreshToken(newRefreshToken)
+                .type("Bearer")
+                .build();
     }
 
     @Override
@@ -151,19 +193,19 @@ public class AuthServiceImpl implements AuthService {
     @Override
     public Map<String, String> forgotPassword(ForgotPasswordRequest request) {
         String email = request.getEmail().trim().toLowerCase();
-        log.info("[AuthService] Processing forgot-password request for email: {}", email);
+        log.info("[AuthService] Processing forgot-password request.");
 
         Optional<User> userOpt = userRepository.findByEmail(email);
 
         if (userOpt.isPresent()) {
             User user = userOpt.get();
-            log.info("[AuthService] Found user in MongoDB for email: {}", email);
+            log.info("[AuthService] Account located for password-reset request.");
 
             // Clean up any existing tokens for this user
             try {
                 passwordResetTokenRepository.deleteByUserEmail(email);
             } catch (Exception e) {
-                log.warn("[AuthService] Exception clearing existing tokens: {}", e.getMessage());
+                log.warn("[AuthService] Exception clearing existing reset tokens ({}).", e.getClass().getSimpleName());
             }
 
             String token = UUID.randomUUID().toString();
@@ -177,11 +219,11 @@ public class AuthServiceImpl implements AuthService {
                     .build();
 
             passwordResetTokenRepository.save(resetToken);
-            log.info("[AuthService] Persisted reset token in MongoDB password_reset_tokens collection.");
+            log.info("[AuthService] Persisted password reset token.");
 
             emailService.sendPasswordResetEmail(user.getEmail(), token);
         } else {
-            log.warn("[AuthService] No user found in MongoDB for email: {}", email);
+            log.info("[AuthService] Password-reset request did not match an account.");
         }
 
         return Map.of("message", "If an account with that email exists, a password reset link has been sent to your email.");
@@ -190,28 +232,28 @@ public class AuthServiceImpl implements AuthService {
     @Override
     public Map<String, String> resetPassword(ResetPasswordRequest request) {
         String token = request.getToken();
-        log.info("[AuthService] Processing reset-password request with token.");
+        log.info("[AuthService] Processing reset-password request.");
 
         PasswordResetToken resetToken = passwordResetTokenRepository.findByToken(token)
-                .orElseThrow(() -> new RuntimeException("Invalid or expired password reset token."));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid or expired password reset token."));
 
         if (resetToken.isUsed() || resetToken.isExpired()) {
-            log.warn("[AuthService] Token is used or expired. Used: {}, Expired: {}", resetToken.isUsed(), resetToken.isExpired());
-            throw new RuntimeException("Password reset token has expired or already been used. Please request a new link.");
+            log.warn("[AuthService] Rejected used or expired password reset token.");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Password reset token has expired or already been used. Please request a new link.");
         }
 
         User user = userRepository.findByEmail(resetToken.getUserEmail())
-                .orElseThrow(() -> new RuntimeException("User account associated with this reset token was not found."));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid or expired password reset token."));
 
         user.setPassword(passwordEncoder.encode(request.getNewPassword()));
         user.setUpdatedAt(LocalDateTime.now());
         userRepository.save(user);
-        log.info("[AuthService] Updated password hash in MongoDB users collection for user: {}", user.getEmail());
+        log.info("[AuthService] Password updated successfully via reset flow.");
 
         resetToken.setUsed(true);
         passwordResetTokenRepository.save(resetToken);
         passwordResetTokenRepository.delete(resetToken);
-        log.info("[AuthService] Invalidated and deleted reset token from MongoDB.");
+        log.info("[AuthService] Invalidated and deleted password reset token.");
 
         return Map.of("message", "Password has been reset successfully. You can now sign in with your new password.");
     }

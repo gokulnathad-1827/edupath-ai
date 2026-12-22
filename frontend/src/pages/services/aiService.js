@@ -1,10 +1,10 @@
-import { aiApiClient, edupathApiClient } from '../../config/apiConfig';
+import { edupathApiClient } from '../../config/apiConfig';
 import { careerApi } from '../../services/careerApi';
 import { courseApi } from '../../services/courseApi';
 
 export const aiService = {
   /**
-   * Submit student assessment to Python FastAPI ai-service running on port 8084.
+   * Submit student assessment through the authenticated edupath-service AI proxy.
    * Endpoint: POST /api/ai/career-recommendation
    */
   getCareerRecommendation: async (assessmentData) => {
@@ -19,7 +19,7 @@ export const aiService = {
       extraCurricularActivities: assessmentData.extraCurricularActivities || assessmentData.extraCurricular || '',
     };
 
-    const res = await aiApiClient.post('/api/ai/career-recommendation', payload, {
+    const res = await edupathApiClient.post('/api/ai/career-recommendation', payload, {
       timeout: 300000,
     });
     return res.data;

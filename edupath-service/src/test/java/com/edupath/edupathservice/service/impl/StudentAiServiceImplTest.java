@@ -4,6 +4,8 @@ import com.edupath.edupathservice.dto.DropoutRiskResponseDTO;
 import com.edupath.edupathservice.entity.Marks;
 import com.edupath.edupathservice.entity.Student;
 import com.edupath.edupathservice.entity.StudentAcademicProfile;
+import com.edupath.edupathservice.exception.AiServiceException;
+import com.edupath.edupathservice.exception.DuplicateResourceException;
 import com.edupath.edupathservice.exception.InsufficientDataException;
 import com.edupath.edupathservice.repository.AttendanceRepository;
 import com.edupath.edupathservice.repository.CounselorRepository;
@@ -11,13 +13,16 @@ import com.edupath.edupathservice.repository.MarksRepository;
 import com.edupath.edupathservice.repository.StudentAcademicProfileRepository;
 import com.edupath.edupathservice.repository.StudentRepository;
 import com.edupath.edupathservice.repository.TeacherRepository;
+import com.edupath.edupathservice.security.CurrentUserAccessService;
 import com.edupath.edupathservice.service.ParentService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestTemplate;
@@ -50,6 +55,8 @@ class StudentAiServiceImplTest {
     private ParentService parentService;
     @Mock
     private RestTemplate restTemplate;
+    @Mock
+    private CurrentUserAccessService accessService;
 
     private StudentAiServiceImpl studentAiService;
 
@@ -63,12 +70,18 @@ class StudentAiServiceImplTest {
                 marksRepository,
                 studentAcademicProfileRepository,
                 parentService,
-                restTemplate
+                restTemplate,
+                accessService
         );
         ReflectionTestUtils.setField(
                 studentAiService,
                 "aiServiceUrl",
                 "http://localhost:8084/api/ai/dropout-risk"
+        );
+        ReflectionTestUtils.setField(
+                studentAiService,
+                "aiServiceInternalApiKey",
+                "test-only-internal-api-key"
         );
     }
 
@@ -116,6 +129,34 @@ class StudentAiServiceImplTest {
         assertNull(result.getMessage());
         assertNotNull(result.getFeatureSummary());
         assertEquals(88.0, result.getFeatureSummary().getAssignmentCompletionRate());
+
+        ArgumentCaptor<HttpEntity<?>> entityCaptor = ArgumentCaptor.forClass(HttpEntity.class);
+        verify(restTemplate).postForEntity(
+                eq("http://localhost:8084/api/ai/dropout-risk"),
+                entityCaptor.capture(),
+                eq(Map.class)
+        );
+        assertEquals("test-only-internal-api-key", entityCaptor.getValue().getHeaders().getFirst("X-Internal-API-Key"));
+    }
+
+    @Test
+    void predictStudentDropoutRisk_withMissingInternalKey_failsClosedWith503() {
+        Student student = createStudent(1L, "Student One");
+        StudentAcademicProfile profile = createCompleteProfile(student);
+
+        when(studentRepository.findById(1L)).thenReturn(Optional.of(student));
+        when(attendanceRepository.findAllByOrderByIdDesc()).thenReturn(List.of());
+        when(marksRepository.findAllByOrderByIdDesc()).thenReturn(List.of());
+        when(studentAcademicProfileRepository.findByStudentId(1L)).thenReturn(Optional.of(profile));
+
+        ReflectionTestUtils.setField(studentAiService, "aiServiceInternalApiKey", "   ");
+
+        AiServiceException ex = assertThrows(
+                AiServiceException.class,
+                () -> studentAiService.predictStudentDropoutRisk(1L)
+        );
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ex.getStatus());
+        verifyNoInteractions(restTemplate);
     }
 
     @Test
@@ -206,5 +247,17 @@ class StudentAiServiceImplTest {
         assertNotNull(results.get(3).getFeatureSummary());
 
         verify(restTemplate, times(2)).postForEntity(anyString(), any(HttpEntity.class), eq(Map.class));
+    }
+
+    @Test
+    void predictStudentDropoutRisk_withDuplicateStudentNames_rejectsWithConflict() {
+        Student s1 = createStudent(1L, "Duplicate Name");
+        Student s2 = createStudent(2L, "Duplicate Name");
+
+        when(studentRepository.findById(1L)).thenReturn(Optional.of(s1));
+        when(studentRepository.findAll()).thenReturn(List.of(s1, s2));
+
+        assertThrows(DuplicateResourceException.class, () -> studentAiService.predictStudentDropoutRisk(1L));
+        verifyNoInteractions(restTemplate);
     }
 }

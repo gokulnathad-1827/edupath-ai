@@ -1,6 +1,7 @@
 package com.edupath.courseservice.service.impl;
 
 import com.edupath.courseservice.entity.Course;
+import com.edupath.courseservice.exception.ResourceNotFoundException;
 import com.edupath.courseservice.repository.CourseRepository;
 import com.edupath.courseservice.service.CourseService;
 
@@ -19,6 +20,7 @@ public class CourseServiceImpl implements CourseService {
 
     @Override
     public Course createCourse(Course course) {
+        course.setId(null);
         return courseRepository.save(course);
     }
 
@@ -31,7 +33,7 @@ public class CourseServiceImpl implements CourseService {
     public Course getCourseById(Long id) {
         return courseRepository.findById(id)
                 .orElseThrow(() ->
-                        new RuntimeException("Course not found with id: " + id));
+                        new ResourceNotFoundException("Course not found with id: " + id));
     }
 
     @Override

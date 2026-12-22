@@ -18,31 +18,31 @@ public class StudentAiController {
     private final StudentAiService studentAiService;
 
     @GetMapping("/{studentId}/dropout-risk")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'TEACHER', 'COUNSELOR', 'PARENT', 'STUDENT')")
     public ResponseEntity<DropoutRiskResponseDTO> getStudentDropoutRisk(@PathVariable Long studentId) {
         return ResponseEntity.ok(studentAiService.predictStudentDropoutRisk(studentId));
     }
 
     @GetMapping("/parent/{parentId}/dropout-risk")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'PARENT')")
     public ResponseEntity<DropoutRiskResponseDTO> getParentChildDropoutRisk(@PathVariable Long parentId) {
         return ResponseEntity.ok(studentAiService.predictParentChildDropoutRisk(parentId));
     }
 
     @GetMapping("/teacher/{teacherId}/dropout-risk")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'TEACHER')")
     public ResponseEntity<List<DropoutRiskResponseDTO>> getTeacherStudentsDropoutRisk(@PathVariable Long teacherId) {
         return ResponseEntity.ok(studentAiService.predictTeacherStudentsDropoutRisk(teacherId));
     }
 
     @GetMapping("/counselor/{counselorId}/dropout-risk")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'COUNSELOR')")
     public ResponseEntity<List<DropoutRiskResponseDTO>> getCounselorStudentsDropoutRisk(@PathVariable Long counselorId) {
         return ResponseEntity.ok(studentAiService.predictCounselorStudentsDropoutRisk(counselorId));
     }
 
     @GetMapping("/admin/dropout-risk")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<List<DropoutRiskResponseDTO>> getAdminStudentsDropoutRisk() {
         return ResponseEntity.ok(studentAiService.predictAdminAllStudentsDropoutRisk());
     }
@@ -52,13 +52,13 @@ public class StudentAiController {
 
 
     @GetMapping("/{studentId}/features")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'TEACHER', 'COUNSELOR', 'PARENT', 'STUDENT')")
     public ResponseEntity<StudentAiFeatureDTO> getStudentAiFeatures(@PathVariable Long studentId) {
         return ResponseEntity.ok(studentAiService.buildStudentAiFeatureDTO(studentId));
     }
 
     @GetMapping("/dropout-risk/summary")
-    @PreAuthorize("permitAll()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'TEACHER', 'COUNSELOR')")
     public ResponseEntity<java.util.Map<String, Object>> getDropoutRiskSummary(
             @RequestParam(required = false) String className,
             @RequestParam(required = false) Long teacherId,

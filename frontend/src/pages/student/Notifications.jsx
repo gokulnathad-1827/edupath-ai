@@ -28,21 +28,7 @@ const Notifications = () => {
     const fetchNotifications = async () => {
       try {
         setLoading(true);
-        const userStr = localStorage.getItem('edupath_user');
-        let user = null;
-        if (userStr) {
-          try {
-            user = JSON.parse(userStr);
-          } catch {
-            user = null;
-          }
-        }
-        const userId = user?.id || user?.userId;
-        const role = user?.role || localStorage.getItem('edupath_role');
-
-        const data = userId 
-          ? await notificationApi.getNotificationsForUser(userId, role)
-          : await notificationApi.getAllNotifications();
+        const data = await notificationApi.getMyNotifications();
         if (Array.isArray(data)) {
           const mapped = data.map((n) => ({
             id: n.id,
